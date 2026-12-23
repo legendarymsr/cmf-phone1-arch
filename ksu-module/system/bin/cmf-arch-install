@@ -1,0 +1,42 @@
+#!/system/bin/sh
+# cmf-arch-install - start install-cmf-arch.sh from the CMF Phone 1 Arch Installer module.
+# Usage: su -c cmf-arch-install [install-cmf-arch.sh options]
+#   WORKDIR=/data/local/tmp/cmf-arch   where the repo and builds live (never /sdcard)
+#   REPO_DIR=...                      defaults to $WORKDIR/cmf-phone1-arch
+set -e
+
+MODDIR=/data/adb/modules/cmf_phone1_arch
+[ -f "$MODDIR/install-cmf-arch.sh" ] || MODDIR=/data/adb/modules_update/cmf_phone1_arch
+
+# Termux tools (clang, android-tools, ...) if Termux is installed
+TERMUX_BIN=/data/data/com.termux/files/usr/bin
+if [ -d "$TERMUX_BIN" ]; then
+    case ":$PATH:" in
+        *":$TERMUX_BIN:"*) ;;
+        *) PATH="$TERMUX_BIN:$PATH" ;;
+    esac
+    export PATH
+    [ -n "$PREFIX" ] || { PREFIX=/data/data/com.termux/files/usr; export PREFIX; }
+fi
+
+WORKDIR="${WORKDIR:-/data/local/tmp/cmf-arch}"
+case "$WORKDIR" in
+    /sdcard|/sdcard/*|/storage/*)
+        echo "WORKDIR=$WORKDIR is on shared storage, which breaks the build. Use /data/local/tmp/cmf-arch." >&2
+        exit 1 ;;
+esac
+mkdir -p "$WORKDIR"
+REPO_DIR="${REPO_DIR:-$WORKDIR/cmf-phone1-arch}"
+export REPO_DIR
+
+if [ "$(id -u)" != 0 ]; then
+    echo "Note: not running as root; the script will ask su/doas/sudo when it needs root." >&2
+fi
+
+# install-cmf-arch.sh needs bash
+if command -v bash >/dev/null 2>&1; then
+    exec bash "$MODDIR/install-cmf-arch.sh" "$@"
+fi
+echo "bash not found. Install it (Termux: pkg install bash) or run this inside your Gentoo chroot:" >&2
+echo "  bash $MODDIR/install-cmf-arch.sh" >&2
+exit 1

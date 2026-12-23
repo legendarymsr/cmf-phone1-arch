@@ -32,3 +32,6 @@ rootfs/src/tetris-camera-app/kamera
 rootfs/src/tetris-camera-app/tetris-cam2probe
 __pycache__/
 *.pyc
+!/ksu-module/
+!/ksu-module/**
+!/cmf-phone1-arch-ksu.zip

@@ -1,0 +1,6 @@
+id=cmf_phone1_arch
+name=CMF Phone 1 Arch Installer
+version=v1.0
+versionCode=1
+author=legendarymsr
+description=Installs the cmf-arch-install helper for building and flashing Arch Linux ARM (cmf-phone1-arch) onto a CMF Phone 1 from this rooted phone (Gentoo chroot or Termux + root). Nothing is downloaded or flashed during module installation.
