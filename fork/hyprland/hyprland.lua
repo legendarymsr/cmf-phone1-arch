@@ -6,16 +6,16 @@
 ------------------
 ---- MONITOR ----
 ------------------
--- 1080 / 2.5 = 432 logical px wide, 2400 / 2.5 = 960 logical px tall.
--- Scale: 3 = larger UI, 2 = denser UI (more fits on screen).
+-- 1080 / 2 = 540 logical px wide, 2400 / 2 = 1200 logical px tall (crisp integer 2x).
+-- Scale: 2.5 = larger UI, 2 = balanced, 1.8 = denser UI (more fits on screen).
 hl.monitor({
     output   = "",
     mode     = "1080x2400@120",
     position = "0x0",
-    scale    = 2.5,
+    scale    = 2,
 })
 -- If the panel ever refuses 1080x2400@120, use the preferred mode instead:
--- hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 2.5 })
+-- hl.monitor({ output = "", mode = "preferred", position = "auto", scale = 2 })
 
 -------------------
 ---- AUTOSTART ----
