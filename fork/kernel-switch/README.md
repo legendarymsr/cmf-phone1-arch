@@ -54,6 +54,14 @@ sudo reboot
 The images contain only the modules from `modules.txt` (plus their dependencies), the same
 set as the upstream boot73 test.
 
+Wi-Fi is added on top of that: `modules.txt` has no Wi-Fi modules, so `build-7.3` also builds
+the MT6878 radio subsystem (`mt6878-consys`), the mt7921 SoC driver (`mt7921e`) and their
+dependencies (`cfg80211`, `mac80211`, `rfkill`, `libarc4`, `mt76`, `mt76-connac-lib`,
+`mt792x-lib`, `mt7921-common`) and packs them into the initramfs, which `boot73/init` copies
+to `/usr/lib/modules/<release>/` before `switch_root`. The calibration data
+(`mediatek/mt6878_wifi_nvram.bin`) is copied from `nvdata` by `boot73/init` as before. The
+build stops if a Wi-Fi module is missing from the initramfs.
+
 ## If 7.3 does not boot
 
 The safe test boot returns to fastboot by itself. From fastboot (or after entering it with

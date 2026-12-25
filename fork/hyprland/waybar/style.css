@@ -86,13 +86,16 @@ window#waybar.bottom {
 
 /* ---------- bottom touch dock ---------- */
 
+/* Four buttons of about 60 px plus four workspace pills of about 32 px fit in
+   the 412 logical px left between the dock's side margins. With wider buttons
+   workspaces 3 and 4 were squeezed into thin slivers next to Close. */
 #custom-apps,
 #custom-term,
 #custom-osk,
 #custom-close {
-    min-width: 58px;
-    padding: 4px 6px;
-    margin: 5px 3px;
+    min-width: 52px;
+    padding: 4px 3px;
+    margin: 5px 2px;
     border-radius: 12px;
     background: #24283b;
     color: #c0caf5;
@@ -130,11 +133,14 @@ window#waybar.bottom {
 }
 
 #workspaces button {
-    min-width: 40px;
-    padding: 0 4px;
+    min-width: 28px;
+    padding: 0 3px;
     margin: 0 2px;
+    border: none;
     border-radius: 10px;
     background: #24283b;
+    background-image: none;
+    box-shadow: none;
     color: #a9b1d6;
     font-size: 17px;
     font-weight: bold;
@@ -144,13 +150,27 @@ window#waybar.bottom {
     color: #565f89;
 }
 
-#workspaces button.active {
+/* background-image/box-shadow: the GTK theme and Waybar's default style paint
+   the active button white (and draw a white underline), which hid the number */
+#workspaces button.active,
+#workspaces button.focused {
     background: #7aa2f7;
+    background-color: #7aa2f7;
+    background-image: none;
+    box-shadow: none;
+    color: #1a1b26;
+    font-weight: bold;
+}
+
+#workspaces button.active label,
+#workspaces button.focused label {
     color: #1a1b26;
 }
 
 #workspaces button.urgent {
     background: #e0af68;
+    background-image: none;
+    box-shadow: none;
     color: #1a1b26;
 }
 

@@ -68,11 +68,103 @@ install_root_file() { # install_root_file <src> <dst> <mode>
     echo "   installed  $dst"
 }
 
+# Files are checked before anything is installed or enabled.
+check_sources() {
+    local f
+    info "checking the files to install"
+    for f in install.sh scripts/toggle-osk.sh scripts/power-menu.sh scripts/cmf-hyprland-session.sh; do
+        bash -n "$HERE/$f" || die "$f: shell syntax error"
+    done
+    command -v python3 >/dev/null 2>&1 || { warn "python3 not found; skipping the JSONC/CSS/INI checks"; return 0; }
+    python3 - "$HERE" <<'PY' || die "a config file is invalid; nothing was installed"
+import json, sys
+from pathlib import Path
+here = Path(sys.argv[1])
+bad = 0
+
+def strip_jsonc(text):
+    out, i, in_str = [], 0, False
+    while i < len(text):
+        c = text[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < len(text):
+                out.append(text[i + 1]); i += 2; continue
+            if c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True; out.append(c)
+        elif text.startswith("//", i):
+            while i < len(text) and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            i = len(text) if j < 0 else j + 2
+            continue
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+try:
+    json.loads(strip_jsonc((here / "waybar/config.jsonc").read_text()))
+    print("   ok         waybar/config.jsonc")
+except Exception as e:
+    print(f"   invalid    waybar/config.jsonc: {e}", file=sys.stderr); bad = 1
+
+css = (here / "waybar/style.css").read_text()
+depth, in_comment, i = 0, False, 0
+while i < len(css):
+    if in_comment:
+        j = css.find("*/", i)
+        if j < 0:
+            depth = -99; break
+        i = j + 2; in_comment = False; continue
+    if css.startswith("/*", i):
+        in_comment = True; i += 2; continue
+    if css[i] == "{":
+        depth += 1
+    elif css[i] == "}":
+        depth -= 1
+        if depth < 0:
+            break
+    i += 1
+if depth != 0 or in_comment:
+    print("   invalid    waybar/style.css: unbalanced braces or comment", file=sys.stderr); bad = 1
+else:
+    print("   ok         waybar/style.css")
+
+for ini in ("fuzzel/fuzzel.ini", "mako/config"):
+    err = None
+    for n, line in enumerate((here / ini).read_text().splitlines(), 1):
+        t = line.strip()
+        if not t or t.startswith("#") or (t.startswith("[") and t.endswith("]")):
+            continue
+        if "=" not in t:
+            err = f"line {n}: {t}"
+            break
+    if err:
+        print(f"   invalid    {ini}: {err}", file=sys.stderr); bad = 1
+    else:
+        print(f"   ok         {ini}")
+sys.exit(bad)
+PY
+}
+
 install_packages() {
     local pkgs=(hyprland waybar fuzzel mako alacritty ttf-jetbrains-mono-nerd noto-fonts
                 libnotify wireplumber brightnessctl dbus)
+    local pkg failed=()
     info "installing packages: ${pkgs[*]}"
-    pacman -S --needed --noconfirm "${pkgs[@]}" || warn "pacman could not install every package; continuing"
+    if ! pacman -S --needed --noconfirm "${pkgs[@]}"; then
+        # one unavailable package makes pacman skip the whole list; try them one by one
+        warn "pacman could not install the whole list; trying each package separately"
+        for pkg in "${pkgs[@]}"; do
+            pacman -S --needed --noconfirm "$pkg" || failed+=("$pkg")
+        done
+        (( ${#failed[@]} == 0 )) || warn "not installed: ${failed[*]}"
+    fi
 
     if command -v wvkbd-mobintl >/dev/null 2>&1; then
         info "wvkbd-mobintl is installed (used by tetris-toggle-osk)"
@@ -97,6 +189,7 @@ do_install() {
     cfg=$home/.config
     info "kernel running now: $(uname -r) (installing works on 6.1 and on 7.3)"
 
+    check_sources
     install_packages
 
     info "installing configs for $TARGET_USER (existing files are backed up to *.bak.$STAMP)"
@@ -117,6 +210,16 @@ do_install() {
     install_root_file "$HERE/systemd/cmf-hyprland-73.service" "$UNIT_DST" 644
     install_root_file "$HERE/systemd/tetris-phosh-61-only.conf" "$PHOSH_DROPIN" 644
     systemctl daemon-reload
+    # without Hyprland the service would clear tty1 and restart in a loop on a blank screen
+    if ! command -v Hyprland >/dev/null 2>&1 && ! command -v hyprland >/dev/null 2>&1; then
+        systemctl disable "$UNIT" 2>/dev/null || true
+        die "Hyprland is not installed, so $UNIT was NOT enabled. Fix the package install (network/DNS, see: pacman -Si hyprland) and run this script again"
+    fi
+    local missing=()
+    for pkg in waybar fuzzel; do
+        command -v "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+    done
+    (( ${#missing[@]} == 0 )) || warn "not installed: ${missing[*]} (the bars / launcher will be missing)"
     systemctl enable "$UNIT"
 
     cat <<MSG

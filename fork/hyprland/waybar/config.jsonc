@@ -1,6 +1,9 @@
 // Waybar for the CMF Phone 1 on Hyprland (mainline 7.3).
 // The screen is 1080 px wide at scale 2.5 = 432 logical px, so: one compact status bar
 // on top and one thumb-friendly dock at the bottom.
+// The centre of the top bar stays empty: the punch-hole camera is there.
+// Left/right margins keep the clock, power icon and dock buttons out of the
+// rounded display corners.
 [
   {
     "name": "top",
@@ -8,8 +11,11 @@
     "position": "top",
     "height": 34,
     "spacing": 4,
-    "modules-left": ["clock"],
-    "modules-center": ["network"],
+    "margin-top": 4,
+    "margin-left": 14,
+    "margin-right": 14,
+    "modules-left": ["clock", "network"],
+    "modules-center": [],
     "modules-right": ["wireplumber", "battery", "custom/power"],
 
     "clock": {
@@ -23,7 +29,7 @@
       "format-disconnected": "󰤭 offline",
       "format-disabled": "󰤭 off",
       "tooltip-format-wifi": "{essid} {signalStrength}%\n{ipaddr}",
-      "max-length": 18
+      "max-length": 12
     },
     "wireplumber": {
       "format": "{icon} {volume}%",
@@ -53,6 +59,9 @@
     "position": "bottom",
     "height": 64,
     "spacing": 0,
+    "margin-left": 10,
+    "margin-right": 10,
+    "margin-bottom": 8,
     "modules-left": ["custom/apps", "custom/term", "custom/osk"],
     "modules-center": ["hyprland/workspaces"],
     "modules-right": ["custom/close"],

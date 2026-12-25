@@ -420,6 +420,36 @@ open(sys.argv[4], "wb").write(out)
 PY
 }
 
+# Paths (relative to the build dir) of the modules that <modules...> depend on, recursively.
+# Module names use '-' or '_' interchangeably; files are found through modules.order.
+wifi_module_deps() { # wifi_module_deps <build dir> <module path...>
+    local B=$1; shift
+    local -A path_of=()
+    local rel name
+    # (not modules.order: a partial "make <module>.ko" build does not write it)
+    while read -r rel; do
+        name=${rel##*/}; name=${name%.ko}; name=${name//-/_}
+        path_of[$name]=$rel
+    done < <(cd "$B" && find . -name '*.ko' | sed 's#^\./##')
+    local -a todo=("$@")
+    local -A seen=()
+    local k d
+    for k in "$@"; do seen[$k]=1; done
+    while (( ${#todo[@]} )); do
+        k=${todo[0]}; todo=("${todo[@]:1}")
+        [[ -f $B/$k ]] || { echo "tetris-kernel: error: module not built: $k" >&2; return 1; }
+        for d in $( (/usr/sbin/modinfo -F depends "$B/$k" 2>/dev/null || modinfo -F depends "$B/$k") | tr ',' ' '); do
+            d=${d//-/_}
+            rel=${path_of[$d]:-}
+            [[ -n $rel ]] || continue
+            [[ -n ${seen[$rel]:-} ]] && continue
+            seen[$rel]=1
+            todo+=("$rel")
+            echo "$rel"
+        done
+    done | sort -u
+}
+
 # ---------------------------------------------------------------- build 7.3
 cmd_build() {
     need_root build-7.3
@@ -483,12 +513,39 @@ cmd_build() {
     "${MK[@]}" -s defconfig tetris.config
     local -a KOS
     mapfile -t KOS < "$repo/mainline/test/boot73/modules.txt"
+    # Wi-Fi: mainline/test/boot73/modules.txt has no Wi-Fi modules, so the 7.3 image had no
+    # Wi-Fi driver and the top bar showed "offline". Add the MT6878 radio subsystem and the
+    # mt7921 SoC driver (module mt7921e), together with the modules they use: modpost of a
+    # partial build only knows the modules built in the same make run, so mt7921e alone
+    # fails with undefined symbols from mt76/mt7921-common/...
+    local -a WIFI_KOS=(
+        drivers/soc/mediatek/mt6878-consys.ko
+        lib/crypto/libarc4.ko
+        net/rfkill/rfkill.ko
+        net/wireless/cfg80211.ko
+        net/mac80211/mac80211.ko
+        drivers/net/wireless/mediatek/mt76/mt76.ko
+        drivers/net/wireless/mediatek/mt76/mt76-connac-lib.ko
+        drivers/net/wireless/mediatek/mt76/mt792x-lib.ko
+        drivers/net/wireless/mediatek/mt76/mt7921/mt7921-common.ko
+        drivers/net/wireless/mediatek/mt76/mt7921/mt7921e.ko
+    )
+    KOS+=("${WIFI_KOS[@]}")
     info "building Image, dtb and ${#KOS[@]} modules with $(nproc) jobs (this takes a while on the phone)"
     "${MK[@]}" -j"$(nproc)" Image mediatek/mt6878-nothing-tetris.dtb
     # drm_display_helper uses symbols from cec.ko; building the list alone fails modpost
     # with "undefined!" unless cec has been built first
     "${MK[@]}" -j"$(nproc)" drivers/media/cec/core/cec.ko
     "${MK[@]}" -j"$(nproc)" "${KOS[@]}"
+    # the Wi-Fi modules' dependencies (cfg80211, mac80211, rfkill, mt76, mt76-connac-lib,
+    # mt792x-lib, mt7921-common, ...), followed through the "depends=" of each module
+    local -a WIFI_DEPS=()
+    mapfile -t WIFI_DEPS < <(wifi_module_deps "$B" "${WIFI_KOS[@]}") || die "could not work out the Wi-Fi module dependencies"
+    (( ${#WIFI_DEPS[@]} )) && "${MK[@]}" -j"$(nproc)" "${WIFI_DEPS[@]}"
+    for k in "${WIFI_DEPS[@]}"; do
+        [[ " ${KOS[*]} " == *" $k "* ]] || KOS+=("$k")
+    done
+    info "Wi-Fi modules: ${WIFI_KOS[*]} + dependencies: ${WIFI_DEPS[*]:-none}"
     local KVER S=$WORK/modules k
     KVER=$(cat "$B/include/config/kernel.release")
     [[ $KVER == 7.* ]] || die "unexpected kernel release $KVER"
@@ -531,7 +588,8 @@ cmd_build() {
     local m ko rel
     for m in mt6375-adc mt6375-auxadc mt6375-charger mt6375-gauge sc8541-charger tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
              leds-lm3644 fsa4480 snd-soc-aw88261 snd-soc-mt6369 mt6878-afe-pcm mt6878-card panthor \
-             mtk-mmsys clk-mt6878-mm mtk-mutex phy-mtk-mipi-dsi-drv panel-samsung-s6e8fc3x02 mediatek-drm; do
+             mtk-mmsys clk-mt6878-mm mtk-mutex phy-mtk-mipi-dsi-drv panel-samsung-s6e8fc3x02 mediatek-drm \
+             mt6878-consys mt7921e; do
         modprobe -d "$S" -S "$KVER" --show-depends "$m" | awk '$1 == "insmod" { print $2 }'
     done | sort -u | while read -r ko; do
         rel=${ko#"$S/lib/modules/$KVER/"}
@@ -540,6 +598,10 @@ cmd_build() {
     cp "$S/lib/modules/$KVER"/modules.{order,builtin,builtin.modinfo} "$I/lib/modules/$KVER/"
     depmod -b "$I" "$KVER"
     echo "initramfs modules: $(find "$I/lib/modules" -name '*.ko' | wc -l)"
+    for k in mt6878-consys mt7921e cfg80211 mac80211; do
+        find "$I/lib/modules/$KVER" -name "$k.ko" | grep -q . ||
+            die "$k.ko is missing from the 7.3 initramfs; Wi-Fi would not work"
+    done
     (cd "$I" && find . | sort | cpio -o -H newc -R 0:0 --quiet) | lz4 -l -12 -q > "$WORK/initramfs.cpio.lz4"
 
     # shim (native clang on aarch64; same flags as build-boot73.sh)

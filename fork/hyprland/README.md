@@ -104,10 +104,13 @@ SSH (`sshd`) and NetworkManager are not touched, so SSH over Wi-Fi still works o
 
 ### Bars, launcher, notifications
 
-- **Top bar:** clock, Wi-Fi, volume (tap to mute), battery/charging percentage, power button.
+- **Top bar:** clock and Wi-Fi on the left, volume (tap to mute), battery/charging percentage
+  and power button on the right. The centre stays empty for the punch-hole camera, and the
+  bar has side margins so the rounded corners do not crowd the clock and power icon.
 - **Bottom dock:** big buttons for **Apps** (fuzzel), **Term** (alacritty), **Keys**
   (on-screen keyboard), workspaces **1–4**, and **Close**.
-- fuzzel: large font and rows, almost full width, near the top.
+- fuzzel: large font and rows, near the top, sized to fit the 432 logical px width with
+  margins on both sides.
 - mako: top-centre, tap to dismiss.
 
 ### Controls
