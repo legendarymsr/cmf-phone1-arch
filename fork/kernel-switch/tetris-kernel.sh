@@ -454,12 +454,13 @@ wifi_module_deps() { # wifi_module_deps <build dir> <module path...>
 # ---------------------------------------------------------------- build 7.3
 cmd_build() {
     need_root build-7.3
-    local hold=${HOLD:-1800} permanent=0 repo_arg="" mode
+    local hold=${HOLD:-} permanent=1 repo_arg="" mode
+    [[ -n $hold ]] && permanent=0
     while [[ $# -gt 0 ]]; do
         case $1 in
-            --hold) [[ ${2:-} =~ ^[0-9]+$ ]] || die "--hold needs seconds"; hold=$2; shift ;;
-            --hold=*) hold=${1#--hold=} ;;
-            --permanent) permanent=1 ;;
+            --hold) [[ ${2:-} =~ ^[0-9]+$ ]] || die "--hold needs seconds"; hold=$2; permanent=0; shift ;;
+            --hold=*) hold=${1#--hold=}; permanent=0 ;;
+            --permanent) permanent=1; hold="" ;;
             --repo) repo_arg=${2:?--repo needs a directory}; shift ;;
             --repo=*) repo_arg=${1#--repo=} ;;
             *) die "build-7.3: unknown option $1" ;;
