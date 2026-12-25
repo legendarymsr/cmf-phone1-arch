@@ -4,26 +4,57 @@ This folder holds the personal changes made on top of
 [bonbon08/cmf-phone1-arch](https://github.com/bonbon08/cmf-phone1-arch) on a CMF Phone 1
 running Arch Linux ARM with **nothing-de** (nothing-wm + nothing-shell from
 bonbon08/Nothing_Wayland) on the Mali-G615 GPU through hwcomposer + libhybris.
-Nothing outside this folder is modified; the upstream scripts and docs stay as they are.
+Nothing outside this folder is modified, apart from the mainline 7.3 charging drivers,
+which live in [`mainline/`](../mainline/) so the mainline build scripts keep working and are
+documented in [`mainline-charging/`](mainline-charging/). The upstream scripts and docs stay
+as they are.
+
+```
+fork/
+├── README.md                  this file
+├── installer/
+│   └── install-cmf-arch.sh    all-in-one installer (Gentoo PC or rooted aarch64 Android host)
+├── kernelsu/                  KernelSU/Magisk module "CMF Phone 1 Arch Installer"
+│   ├── build-zip.sh           rebuilds cmf-phone1-arch-ksu.zip with the installer from ../installer/
+│   ├── cmf-phone1-arch-ksu.zip
+│   ├── module.prop, customize.sh, action.sh
+│   ├── system/bin/cmf-arch-install
+│   └── META-INF/com/google/android/{update-binary,updater-script}
+├── nothing-de/
+│   ├── nothing-de-english.sh  German UI -> English
+│   └── nothing-de-tokyonight.sh  Tokyo Night rice
+├── alacritty/
+│   └── alacritty-mesa.sh      Alacritty desktop override (Mesa instead of libhybris EGL)
+├── fastfetch/
+│   └── config.jsonc           live Mali-G615 GPU reporting
+├── kwin-mali-hybris/
+│   ├── kwin-mali-hybris.patch
+│   └── 90-udmabuf.rules
+└── mainline-charging/
+    ├── README.md              mainline 7.3 charging additions and how to test them on slot b
+    └── mainline-charging.patch
+```
 
 | File | What it does |
 |---|---|
-| [`nothing-de-english.sh`](#nothing-de-englishsh) | Translates nothing-de's hardcoded German UI to English |
-| [`nothing-de-tokyonight.sh`](#nothing-de-tokyonightsh) | Tokyo Night rice for nothing-de |
-| [`alacritty-mesa.sh`](#alacritty-mesash) | Lets Alacritty start from the app drawer (Mesa instead of libhybris EGL) |
+| [`nothing-de/nothing-de-english.sh`](#nothing-denothing-de-englishsh) | Translates nothing-de's hardcoded German UI to English |
+| [`nothing-de/nothing-de-tokyonight.sh`](#nothing-denothing-de-tokyonightsh) | Tokyo Night rice for nothing-de |
+| [`alacritty/alacritty-mesa.sh`](#alacrittyalacritty-mesash) | Lets Alacritty start from the app drawer (Mesa instead of libhybris EGL) |
 | [`fastfetch/config.jsonc`](#fastfetchconfigjsonc) | Makes fastfetch/hyfetch report the real Mali-G615 GPU |
 | [`kwin-mali-hybris/`](#kwin-mali-hybris) | KWin 6.8.4 patch for the Mali-G615 via libhybris + udmabuf udev rule |
-| [`install-cmf-arch-from-android-chroot.sh`](#install-cmf-arch-from-android-chrootsh) | The all-in-one installer, including phone-to-phone flashing from an Android chroot |
+| [`installer/install-cmf-arch.sh`](#installerinstall-cmf-archsh) | The all-in-one installer, including phone-to-phone flashing from an Android chroot |
+| [`kernelsu/`](#kernelsu) | KernelSU/Magisk module that installs the `cmf-arch-install` helper on a rooted Android host |
+| [`mainline-charging/`](mainline-charging/) | Mainline 7.3 charging: MT6375 HK AUXADC, battery temperature, charger VBUS/IBUS, SC8541 charge pump |
 | [U-Boot → fastboot, OTG flashing, slot switching](#u-boot--fastboot-phone-to-phone-otg-flashing-and-slot-switching) | Getting from postmarketOS/U-Boot to stock fastboot and switching between Nothing OS (slot a) and Arch (slot b) |
 
 Get the folder onto the phone:
 
 ```sh
 git clone https://github.com/legendarymsr/cmf-phone1-arch.git
-cd cmf-phone1-arch/fork
+cd cmf-phone1-arch
 ```
 
-## nothing-de-english.sh
+## nothing-de/nothing-de-english.sh
 
 nothing-de has its UI strings hardcoded in German. This is the verified full translation:
 **653 strings across 24 Python files and 3 `.desktop` files**
@@ -36,12 +67,12 @@ The translation table is embedded as a base64 + gzip Python script.
   and restarts `tetris-phosh`.
 
 ```sh
-bash fork/nothing-de-english.sh
+bash fork/nothing-de/nothing-de-english.sh
 ```
 
 Only comments remain in German; no user-visible strings are left.
 
-## nothing-de-tokyonight.sh
+## nothing-de/nothing-de-tokyonight.sh
 
 Rices nothing-de in Tokyo Night:
 
@@ -57,14 +88,14 @@ Rices nothing-de in Tokyo Night:
 - Checks `theme.py` with `py_compile` and restarts `tetris-phosh`.
 
 ```sh
-bash fork/nothing-de-tokyonight.sh
+bash fork/nothing-de/nothing-de-tokyonight.sh
 ```
 
 To undo the palette: `sudo cp /usr/share/nothing-de/shell/nothing_de/theme.py.bak /usr/share/nothing-de/shell/nothing_de/theme.py && sudo systemctl restart tetris-phosh`.
-Run this **after** `nothing-de-english.sh`, because the English script recopies pristine
+Run this **after** `nothing-de/nothing-de-english.sh`, because the English script recopies pristine
 files from `~/build/nothing-de` when that directory exists.
 
-## alacritty-mesa.sh
+## alacritty/alacritty-mesa.sh
 
 The session exports libhybris' `LD_LIBRARY_PATH`, `HYBRIS_LD_LIBRARY_PATH`, `LD_PRELOAD` and
 `__EGL_VENDOR_LIBRARY_FILENAMES`. libhybris EGL only offers GLES, so Alacritty (desktop GL)
@@ -81,7 +112,7 @@ so Alacritty runs on Mesa. If you already have your own override there, it is ba
 `Alacritty.desktop.bak` first. Then it runs `update-desktop-database`.
 
 ```sh
-bash fork/alacritty-mesa.sh
+bash fork/alacritty/alacritty-mesa.sh
 ```
 
 ## fastfetch/config.jsonc
@@ -136,25 +167,56 @@ working**. It is kept here for reference; nothing-de is the shell that works on 
 
 No `mali.conf` systemd user drop-in is included, because no verified copy of one was found.
 
-## install-cmf-arch-from-android-chroot.sh
+## installer/install-cmf-arch.sh
 
-A copy of the repository's [`install-cmf-arch.sh`](../install-cmf-arch.sh) (identical at the
-time this folder was added). It installs Arch Linux ARM on the CMF Phone 1 from a Gentoo
+The all-in-one installer, moved here from the repository root. This is the **only** copy in
+the repository: the KernelSU module zip takes it from here when it is built. It installs Arch Linux ARM on the CMF Phone 1 from a Gentoo
 x86_64 PC **or from a rooted aarch64 Android phone**, such as a Galaxy Z Flip4 in its Gentoo
 chroot or Termux + root, starting from postmarketOS with U-Boot on `lk`. It was checked and
 contains no secrets, keys or passwords (the default login `alarm`/`alarm` is the public Arch
 Linux ARM default).
 
 ```sh
-bash fork/install-cmf-arch-from-android-chroot.sh              # everything, resumes where it stopped
-bash fork/install-cmf-arch-from-android-chroot.sh --build-only # download + build only
-bash fork/install-cmf-arch-from-android-chroot.sh --flash-only # phone steps only
-bash fork/install-cmf-arch-from-android-chroot.sh --stage2     # USB network + setup-phone.sh only
+bash fork/installer/install-cmf-arch.sh              # everything, resumes where it stopped
+bash fork/installer/install-cmf-arch.sh --build-only # download + build only
+bash fork/installer/install-cmf-arch.sh --flash-only # phone steps only
+bash fork/installer/install-cmf-arch.sh --stage2     # USB network + setup-phone.sh only
 ```
+
+## kernelsu/
+
+The KernelSU/Magisk module **CMF Phone 1 Arch Installer** (`id=cmf_phone1_arch`), moved here
+from the root-level `ksu-module/` folder, together with the prebuilt
+`cmf-phone1-arch-ksu.zip` (moved from the repository root). It only installs helper scripts
+on the rooted Android host; nothing is downloaded or flashed while the module is installed.
+After a reboot:
+
+```sh
+su -c cmf-arch-install                                   # Termux + root
+bash /data/adb/modules/cmf_phone1_arch/install-cmf-arch.sh   # Gentoo chroot
+```
+
+The module's Action button runs `action.sh`, which only prints status checks.
+
+The module needs `install-cmf-arch.sh` inside the zip, but that script is not stored in this
+folder, so there is a single copy. `build-zip.sh` packs
+[`installer/install-cmf-arch.sh`](installer/install-cmf-arch.sh) into the zip:
+
+```sh
+fork/kernelsu/build-zip.sh                 # writes fork/kernelsu/cmf-phone1-arch-ksu.zip
+fork/kernelsu/build-zip.sh /tmp/out.zip    # or to another path
+```
+
+## mainline-charging/
+
+See [`mainline-charging/README.md`](mainline-charging/README.md) for the mainline 7.3
+charging additions (MT6375 HK AUXADC, battery temperature from the NTC, charger VBUS/IBUS
+telemetry, SC8541 charge pump) and how to test them on slot b. The drivers themselves stay
+in [`mainline/`](../mainline/).
 
 ## U-Boot → fastboot, phone-to-phone OTG flashing, and slot switching
 
-All of this is taken from `install-cmf-arch.sh`, `scripts/flash-debug-b.sh`,
+All of this is taken from `installer/install-cmf-arch.sh`, `scripts/flash-debug-b.sh`,
 `scripts/flash-stock.sh` and the repository docs. Nothing here is new.
 
 **Phone-to-phone over USB-C OTG.** Connect the CMF Phone 1 to the rooted Android phone with a
