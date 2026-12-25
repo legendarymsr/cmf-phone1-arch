@@ -632,7 +632,6 @@ struct drm_mode_map_dumb { uint32_t handle, pad; uint64_t offset; };
 #define DRM_IOCTL_MODE_CREATE_DUMB  DRM_IOWR(0xB2, struct drm_mode_create_dumb)
 #define DRM_IOCTL_MODE_MAP_DUMB     DRM_IOWR(0xB3, struct drm_mode_map_dumb)
 
-static long drm_fd = -1;
 
 static int open_drm_card(struct surface *s, const char *path)
 {
@@ -748,7 +747,7 @@ static int open_drm_card(struct surface *s, const char *path)
 		x_close(fd);
 		return -1;
 	}
-	drm_fd = fd;
+	/* fd stays open so DRM master and dumb fb persist until exit */
 	return 0;
 }
 
