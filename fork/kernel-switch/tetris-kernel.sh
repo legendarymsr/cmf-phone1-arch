@@ -7,6 +7,7 @@
 #   tetris-kernel backup-6.1 [--force]    save boot_b + vendor_boot_b (only while 6.1 runs)
 #   tetris-kernel build-7.3 [--hold SEC] [--permanent] [--repo DIR]
 #   tetris-kernel use 7.3|6.1 [--reboot]  write boot_b + vendor_boot_b (alias: switch)
+#   tetris-kernel install-bootmenu [--flash]   add the initramfs boot picker to the saved images
 #
 # Only boot_b and vendor_boot_b are ever written. Slot a (Nothing OS), init_boot_b and
 # userdata are never written by this script.
@@ -33,7 +34,7 @@ warn() { echo "tetris-kernel: warning: $*" >&2; }
 need_root() { [[ $(id -u) -eq 0 ]] || die "run as root: sudo tetris-kernel $*"; }
 
 usage() {
-    sed -n '2,12p' "$(realpath "$0")" | sed 's/^# \{0,1\}//'
+    sed -n '2,13p' "$(realpath "$0")" | sed 's/^# \{0,1\}//'
 }
 
 # ---------------------------------------------------------------- image checks
@@ -602,6 +603,8 @@ cmd_build() {
         find "$I/lib/modules/$KVER" -name "$k.ko" | grep -q . ||
             die "$k.ko is missing from the 7.3 initramfs; Wi-Fi would not work"
     done
+    BM_VBTOOL=$repo/fork/boot-picker/vbtool.py
+    bootmenu_add_files "$I" "$repo" 7.3
     (cd "$I" && find . | sort | cpio -o -H newc -R 0:0 --quiet) | lz4 -l -12 -q > "$WORK/initramfs.cpio.lz4"
 
     # shim (native clang on aarch64; same flags as build-boot73.sh)
@@ -733,6 +736,184 @@ cmd_use() {
     fi
 }
 
+# ---------------------------------------------------------------- boot picker
+# fork/boot-picker: an on-screen menu in the initramfs (Vol+ / Vol- move, Power boots,
+# 4 s countdown boots the running kernel). Picking the other kernel writes the saved
+# images from /var/lib/tetris-kernel/<target>/ to boot_b + vendor_boot_b and reboots.
+BM_VBTOOL=""
+
+bootmenu_compile() { # bootmenu_compile <repo> <out>
+    local repo=$1 out=$2
+    [[ -f $repo/fork/boot-picker/tetris-bootmenu.c ]] || die "fork/boot-picker/tetris-bootmenu.c not found in $repo (git pull?)"
+    clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
+        -fno-builtin -fuse-ld=lld -Wall -Wextra -Werror \
+        -o "$out" "$repo/fork/boot-picker/tetris-bootmenu.c" || die "compiling tetris-bootmenu failed"
+    is_static "$out" || die "tetris-bootmenu is not statically linked"
+}
+
+# Insert the picker call into a copy of an initramfs /init, once.
+bootmenu_patch_init() { # bootmenu_patch_init <init> <7.3|6.1>
+    python3 - "$1" "$2" <<'PY'
+import sys
+path, which = sys.argv[1], sys.argv[2]
+s = open(path).read()
+if "tetris-bootpick" in s:
+    sys.exit(0)
+if which == "7.3":
+    # right before boot_arch, which sets every sd* device read-only
+    anchor = "if grep -qw tetris73.root=1 /proc/cmdline; then boot_arch; fi\n"
+    add = ("# tetris boot picker: menu on the display, before boot_arch sets sd* read-only\n"
+           "[ -x /bin/tetris-bootpick ] && /bin/tetris-bootpick\n")
+    new = add + anchor
+else:
+    # 6.1: only on the way to the Arch root, after the 3 s debug-key window
+    anchor = '        exec switch_root /newroot /usr/lib/systemd/systemd\n'
+    add = ('        # tetris boot picker: menu on the display before starting Arch\n'
+           '        [ -x /bin/tetris-bootpick ] && /bin/tetris-bootpick\n')
+    new = add + anchor
+if s.count(anchor) != 1:
+    sys.exit(f"boot picker: expected exactly one insertion point in the {which} init")
+open(path, "w").write(s.replace(anchor, new))
+PY
+    sh -n "$1" || die "patched $2 init has a syntax error"
+}
+
+bootmenu_add_files() { # bootmenu_add_files <initramfs dir> <repo> <7.3|6.1>
+    local I=$1 repo=$2 which=$3
+    mkdir -p "$I/bin"
+    bootmenu_compile "$repo" "$I/bin/tetris-bootmenu"
+    install -m755 "$repo/fork/boot-picker/tetris-bootpick.sh" "$I/bin/tetris-bootpick"
+    if [[ $which == 6.1 && ! -x $I/bin/mmio ]]; then
+        clang --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
+            -fuse-ld=lld -o "$I/bin/mmio" "$repo/initramfs/tools/mmio.c" || die "compiling mmio failed"
+    fi
+    bootmenu_patch_init "$I/init" "$which" || die "could not add the boot picker to the $which initramfs init"
+}
+
+rd_kind() { # rd_kind <ramdisk>: lz4-legacy | lz4 | gzip | none | unknown
+    case $(od -An -tx1 -N4 "$1" | tr -d ' ') in
+        02214c18) echo lz4-legacy ;;
+        04224d18) echo lz4 ;;
+        1f8b*) echo gzip ;;
+        070701*) echo none ;;
+        *) echo unknown ;;
+    esac
+}
+
+rd_decompress() { # rd_decompress <ramdisk> <out cpio>
+    case $(rd_kind "$1") in
+        lz4-legacy|lz4) lz4 -d -q "$1" "$2" ;;
+        gzip) gzip -dc "$1" > "$2" ;;
+        none) cp "$1" "$2" ;;
+        *) return 1 ;;
+    esac
+}
+
+bootmenu_present() { # bootmenu_present <vendor_boot image>: 0 if its ramdisk has the picker
+    local t rc=1
+    [[ -f $1 ]] || return 1
+    t=$(mktemp -d)
+    if python3 "$BM_VBTOOL" extract "$1" "$t/rd" 2>/dev/null && rd_decompress "$t/rd" "$t/cpio" 2>/dev/null; then
+        cpio -t --quiet < "$t/cpio" 2>/dev/null | grep -qx 'bin/tetris-bootpick' && rc=0
+    fi
+    rm -rf "$t"
+    return $rc
+}
+
+# Repack a saved vendor_boot image with the picker added to its ramdisk. The original is
+# kept as vendor_boot.img.before-bootmenu. boot.img is not changed.
+bootmenu_repack_saved() { # bootmenu_repack_saved <dir> <7.3|6.1> <repo>
+    local d=$1 which=$2 repo=$3 t comp
+    check_image "$d/vendor_boot.img" 'VNDRBOOT' "$which saved vendor_boot"
+    if bootmenu_present "$d/vendor_boot.img"; then
+        info "$which: boot picker already in the saved vendor_boot.img"
+        return 0
+    fi
+    t=$(mktemp -d)
+    python3 "$BM_VBTOOL" info "$d/vendor_boot.img" || { rm -rf "$t"; die "$which: cannot read the saved vendor_boot.img"; }
+    python3 "$BM_VBTOOL" extract "$d/vendor_boot.img" "$t/rd" || { rm -rf "$t"; die "$which: cannot extract the ramdisk"; }
+    comp=$(rd_kind "$t/rd")
+    [[ $comp != unknown ]] || { rm -rf "$t"; die "$which: unknown ramdisk compression"; }
+    rd_decompress "$t/rd" "$t/cpio" || { rm -rf "$t"; die "$which: ramdisk decompression failed"; }
+    mkdir -p "$t/root"
+    (cd "$t/root" && cpio -idm --quiet < "$t/cpio") || { rm -rf "$t"; die "$which: cpio unpack failed"; }
+    [[ -f $t/root/init ]] || { rm -rf "$t"; die "$which: no /init in the ramdisk"; }
+    bootmenu_add_files "$t/root" "$repo" "$which"
+    (cd "$t/root" && find . | sort | cpio -o -H newc -R 0:0 --quiet) > "$t/new.cpio" || { rm -rf "$t"; die "$which: cpio pack failed"; }
+    case $comp in
+        lz4-legacy) lz4 -l -12 -q "$t/new.cpio" "$t/new.rd" ;;
+        lz4) lz4 -12 -q "$t/new.cpio" "$t/new.rd" ;;
+        gzip) gzip -9 -c "$t/new.cpio" > "$t/new.rd" ;;
+        none) cp "$t/new.cpio" "$t/new.rd" ;;
+    esac
+    python3 "$BM_VBTOOL" replace "$d/vendor_boot.img" "$t/new.rd" "$t/vendor_boot.img" || { rm -rf "$t"; die "$which: repacking vendor_boot failed"; }
+    check_image "$t/vendor_boot.img" 'VNDRBOOT' "$which repacked vendor_boot"
+    bootmenu_present "$t/vendor_boot.img" || { rm -rf "$t"; die "$which: repacked vendor_boot does not contain the boot picker"; }
+    if [[ -b $VB_PART ]] && (( $(stat -c%s "$t/vendor_boot.img") > $(part_size "$VB_PART") )); then
+        rm -rf "$t"; die "$which: repacked vendor_boot does not fit into vendor_boot_b"
+    fi
+    [[ -f $d/vendor_boot.img.before-bootmenu ]] || cp -p "$d/vendor_boot.img" "$d/vendor_boot.img.before-bootmenu"
+    install -m644 "$t/vendor_boot.img" "$d/vendor_boot.img"
+    (cd "$d" && sha256sum vendor_boot.img > vendor_boot.img.sha256)
+    rm -rf "$t"
+    info "$which: boot picker added to $d/vendor_boot.img (original kept as vendor_boot.img.before-bootmenu)"
+}
+
+cmd_install_bootmenu() {
+    need_root install-bootmenu
+    local repo flash=0 a repo_arg=""
+    while [[ $# -gt 0 ]]; do
+        a=$1
+        case $a in
+            --flash) flash=1 ;;
+            --repo) repo_arg=${2:?--repo needs a directory}; shift ;;
+            --repo=*) repo_arg=${1#--repo=} ;;
+            *) die "install-bootmenu: unknown option $a" ;;
+        esac
+        shift
+    done
+    repo=$(find_repo "$repo_arg")
+    BM_VBTOOL=$repo/fork/boot-picker/vbtool.py
+    [[ -f $BM_VBTOOL ]] || die "$BM_VBTOOL not found"
+    command -v clang >/dev/null || die "clang not found (pacman -S clang lld)"
+    command -v lz4 >/dev/null || die "lz4 not found (pacman -S lz4)"
+    command -v cpio >/dev/null || die "cpio not found (pacman -S cpio)"
+
+    [[ -f $B61/vendor_boot.img ]] || die "no 6.1 backup in $B61; run 'sudo tetris-kernel backup-6.1' while running 6.1 first"
+    bootmenu_repack_saved "$B61" 6.1 "$repo"
+    if [[ -f $B73/vendor_boot.img ]]; then
+        bootmenu_repack_saved "$B73" 7.3 "$repo"
+    else
+        info "no saved 7.3 images yet; 'build-7.3' adds the boot picker by itself"
+    fi
+
+    if (( flash )); then
+        local k cur
+        k=$(uname -r)
+        case $k in 6.1*) cur=6.1 ;; 7.*) cur=7.3 ;; *) die "--flash: running kernel $k is neither 6.1 nor 7.x" ;; esac
+        [[ -b $VB_PART ]] || die "$VB_PART is not a block device"
+        # boot_b must hold the saved kernel of the running version, and vendor_boot_b either
+        # the saved vendor_boot or the copy from before the boot picker was added
+        d=$STATE/$cur
+        vb_ok=0
+        [[ $(part_prefix_sha "$VB_PART" "$d/vendor_boot.img") == "$(sha "$d/vendor_boot.img")" ]] && vb_ok=1
+        if [[ -f $d/vendor_boot.img.before-bootmenu ]] &&
+           [[ $(part_prefix_sha "$VB_PART" "$d/vendor_boot.img.before-bootmenu") == "$(sha "$d/vendor_boot.img.before-bootmenu")" ]]; then
+            vb_ok=1
+        fi
+        [[ -f $d/boot.img && $(part_prefix_sha "$BOOT_PART" "$d/boot.img") == "$(sha "$d/boot.img")" && $vb_ok == 1 ]] ||
+            die "--flash: boot_b + vendor_boot_b do not hold the saved $cur images; not writing"
+        info "writing the $cur vendor_boot with the boot picker to vendor_boot_b (boot_b, slot a and userdata untouched)"
+        write_part "$STATE/$cur/vendor_boot.img" "$VB_PART"
+        echo "Reboot to see the menu:  sudo reboot"
+    else
+        echo
+        echo "Saved images updated. To put the menu into the running kernel's vendor_boot_b:"
+        echo "  sudo tetris-kernel install-bootmenu --flash"
+        echo "or write the saved set as usual:  sudo tetris-kernel use 6.1   (or use 7.3)"
+    fi
+}
+
 main() {
     local cmd=${1:-}
     [[ $# -gt 0 ]] && shift
@@ -742,6 +923,7 @@ main() {
         backup-6.1|backup) cmd_backup "$@" ;;
         build-7.3|build) cmd_build "$@" ;;
         use|switch) cmd_use "$@" ;;
+        install-bootmenu|install-bootmenu-6.1) cmd_install_bootmenu "$@" ;;
         -h|--help|help|"") usage ;;
         *) usage; die "unknown command: $cmd" ;;
     esac

@@ -101,3 +101,9 @@ warns if it is large.
   `cec.ko`) on a clean tree, so the script builds `cec.ko` first; a clean build then
   produced all 40 listed modules.
 - Not yet booted on the phone.
+
+## Boot picker
+
+[`../boot-picker/`](../boot-picker/) adds an on-screen menu to the initramfs of both kernels.
+`build-7.3` includes it; `install-bootmenu [--flash]` adds it to the saved images (and, with
+`--flash`, to the running kernel's `vendor_boot_b`).
