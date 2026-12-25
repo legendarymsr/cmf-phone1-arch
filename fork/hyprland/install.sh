@@ -15,6 +15,7 @@ STAMP=$(date +%Y%m%d-%H%M%S)
 
 UNIT=cmf-hyprland-73.service
 UNIT_DST=/etc/systemd/system/$UNIT
+SUDOERS_DST=/etc/sudoers.d/tetris-kernel-switch
 PHOSH_DROPIN_DIR=/etc/systemd/system/tetris-phosh.service.d
 PHOSH_DROPIN=$PHOSH_DROPIN_DIR/10-kernel-61-only.conf
 
@@ -206,6 +207,19 @@ do_install() {
     install_root_file "$HERE/scripts/power-menu.sh"           /usr/local/bin/tetris-power-menu     755
     install_root_file "$HERE/scripts/cmf-hyprland-session.sh" /usr/local/bin/cmf-hyprland-session  755
 
+    if [[ -d /etc/sudoers.d ]]; then
+        local stmp
+        stmp=$(mktemp)
+        printf '%s ALL=(root) NOPASSWD: /usr/local/bin/tetris-kernel use 6.1, /usr/local/bin/tetris-kernel use 6.1 --reboot, /usr/local/bin/tetris-kernel use 7.3, /usr/local/bin/tetris-kernel use 7.3 --reboot\n' "$TARGET_USER" > "$stmp"
+        if ! command -v visudo >/dev/null 2>&1 || visudo -cf "$stmp" >/dev/null 2>&1; then
+            install -m 440 -o root -g root "$stmp" "$SUDOERS_DST"
+            echo "   installed  $SUDOERS_DST"
+        else
+            warn "visudo rejected generated sudoers rule; skipping $SUDOERS_DST"
+        fi
+        rm -f "$stmp"
+    fi
+
     info "installing systemd units"
     install_root_file "$HERE/systemd/cmf-hyprland-73.service" "$UNIT_DST" 644
     install_root_file "$HERE/systemd/tetris-phosh-61-only.conf" "$PHOSH_DROPIN" 644
@@ -241,7 +255,7 @@ do_uninstall() {
     need_root --uninstall
     info "disabling $UNIT"
     systemctl disable --now "$UNIT" 2>/dev/null || true
-    rm -f "$UNIT_DST"
+    rm -f "$UNIT_DST" "$SUDOERS_DST"
     if [[ -e $PHOSH_DROPIN ]]; then
         rm -f "$PHOSH_DROPIN"
         rmdir "$PHOSH_DROPIN_DIR" 2>/dev/null || true

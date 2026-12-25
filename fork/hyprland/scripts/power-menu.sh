@@ -32,10 +32,8 @@ case $choice in
         hyprctl dispatch 'hl.dsp.dpms({ action = "disable" })' >/dev/null
         ;;
     "$TO_61")
-        if sudo -n tetris-kernel use 6.1; then
-            systemctl reboot
-        else
-            notify "Could not switch to 6.1 without a sudo password. Run in a terminal: sudo tetris-kernel use 6.1 && sudo reboot"
+        if ! sudo -n /usr/local/bin/tetris-kernel use 6.1 --reboot; then
+            notify "Switching to 6.1 failed (re-run fork/hyprland/install.sh to set up passwordless switching)"
         fi
         ;;
     "$REBOOT")
