@@ -1,0 +1,186 @@
+diff -ruN a/src/backends/drm/drm_egl_layer_surface.cpp b/src/backends/drm/drm_egl_layer_surface.cpp
+--- a/src/backends/drm/drm_egl_layer_surface.cpp	2026-12-24 15:41:22.345725402 +0100
++++ b/src/backends/drm/drm_egl_layer_surface.cpp	2026-12-24 15:41:22.485725669 +0100
+@@ -132,7 +132,10 @@
+     m_surface->compositingTimeQuery = GLRenderTimeQuery::begin(m_surface->context);
+     if (m_surface->needsShadowBuffer) {
+         if (!m_surface->shadowSwapchain || m_surface->shadowSwapchain->size() != m_surface->gbmSwapchain->size()) {
+-            const auto formats = m_eglBackend->eglDisplayObject()->nonExternalOnlySupportedDrmFormats();
++            auto formats = m_eglBackend->eglDisplayObject()->nonExternalOnlySupportedDrmFormats();
++            if (formats.isEmpty()) {
++                formats.insert(DRM_FORMAT_ARGB8888, linearModifier);
++            }
+             const QList<FormatInfo> sortedFormats = OutputLayer::filterAndSortFormats(formats, requiredAlphaBits, tradeoff);
+             for (const auto format : sortedFormats) {
+                 GraphicsBufferOptions options{
+@@ -389,6 +392,9 @@
+ 
+     // special case: the cursor plane needs linear, but not all GPUs (NVidia) can render to linear
+     auto bufferTarget = m_requestedBufferTarget;
++    if (m_eglBackend->eglDisplayObject()->nonExternalOnlySupportedDrmFormats().isEmpty()) {
++        bufferTarget = BufferTarget::Dumb;
++    }
+     if (m_gpu->renderDevice() == m_eglBackend->renderDevice()) {
+         const bool needsLinear = std::ranges::all_of(sortedFormats, [&formats](const FormatInfo &fmt) {
+             const auto &mods = formats[fmt.drmFormat];
+@@ -446,6 +452,9 @@
+         if (!cpuCopyFormats.contains(format)) {
+             return nullptr;
+         }
++        if (renderModifiers.empty() && m_eglBackend->eglDisplayObject()->nonExternalOnlySupportedDrmFormats().isEmpty()) {
++            renderModifiers = linearModifier;
++        }
+         ret->importDumbSwapchain = std::make_unique<QPainterSwapchain>(m_gpu->drmDevice()->allocator(), size, format, true);
+         if (!ret->importDumbSwapchain) {
+             return nullptr;
+@@ -583,21 +592,34 @@
+     const auto size = source->buffer()->size();
+     const qsizetype srcStride = 4 * size.width();
+     EglContext *context = m_eglBackend->openglContext();
++    const bool hasBgraRead = context->hasOpenglExtension(QByteArrayLiteral("GL_EXT_read_format_bgra"));
++    const GLenum readFormat = hasBgraRead ? GL_BGRA : GL_RGBA;
+     GLFramebuffer::pushFramebuffer(source->framebuffer());
+     QImage *const dst = slot->view()->image();
+     if (dst->bytesPerLine() == srcStride) {
+-        context->glReadnPixels(0, 0, dst->width(), dst->height(), GL_BGRA, GL_UNSIGNED_BYTE, dst->sizeInBytes(), dst->bits());
++        context->glReadnPixels(0, 0, dst->width(), dst->height(), readFormat, GL_UNSIGNED_BYTE, dst->sizeInBytes(), dst->bits());
+     } else {
+         // there's padding, need to copy line by line
+         if (surface->cpuCopyCache.size() != dst->size()) {
+             surface->cpuCopyCache = QImage(dst->size(), QImage::Format_RGBA8888);
+         }
+-        context->glReadnPixels(0, 0, dst->width(), dst->height(), GL_BGRA, GL_UNSIGNED_BYTE, surface->cpuCopyCache.sizeInBytes(), surface->cpuCopyCache.bits());
++        context->glReadnPixels(0, 0, dst->width(), dst->height(), readFormat, GL_UNSIGNED_BYTE, surface->cpuCopyCache.sizeInBytes(), surface->cpuCopyCache.bits());
+         for (int i = 0; i < dst->height(); i++) {
+             std::memcpy(dst->scanLine(i), surface->cpuCopyCache.scanLine(i), srcStride);
+         }
+     }
+     GLFramebuffer::popFramebuffer();
++    if (!hasBgraRead) {
++        const int h = dst->height();
++        const int w = dst->width();
++        for (int y = 0; y < h; ++y) {
++            auto *px = reinterpret_cast<uint32_t *>(dst->scanLine(y));
++            for (int x = 0; x < w; ++x) {
++                const uint32_t v = px[x];
++                px[x] = (v & 0xFF00FF00u) | ((v & 0x00FF0000u) >> 16) | ((v & 0x000000FFu) << 16);
++            }
++        }
++    }
+ 
+     const auto ret = m_gpu->importBuffer(slot->buffer(), FileDescriptor{});
+     if (!ret) {
+diff -ruN a/src/core/renderdevice.cpp b/src/core/renderdevice.cpp
+--- a/src/core/renderdevice.cpp	2026-12-24 15:41:21.421723645 +0100
++++ b/src/core/renderdevice.cpp	2026-12-24 15:41:21.521723835 +0100
+@@ -374,8 +374,19 @@
+     return std::make_unique<RenderDevice>(std::move(drmDevice), std::move(eglDisplay));
+ }
+ 
++#ifndef EGL_PLATFORM_SURFACELESS_MESA
++#define EGL_PLATFORM_SURFACELESS_MESA 0x31DD
++#endif
++
+ std::unique_ptr<RenderDevice> RenderDevice::createSoftwareDevice(dev_t deviceId)
+ {
++    if (environmentVariableBoolValue("KWIN_USE_SURFACELESS_EGL").value_or(false)) {
++        auto eglDisplay = EglDisplay::create(eglGetPlatformDisplayEXT(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, nullptr), nullptr);
++        if (eglDisplay) {
++            return std::make_unique<RenderDevice>(std::make_unique<UDmabufAllocator>(), std::move(eglDisplay), deviceId);
++        }
++    }
++
+     EGLint numDevices = 0;
+     if (eglQueryDevicesEXT(0, nullptr, &numDevices) != EGL_TRUE) {
+         return nullptr;
+diff -ruN a/src/opengl/eglcontext.cpp b/src/opengl/eglcontext.cpp
+--- a/src/opengl/eglcontext.cpp	2026-12-24 15:41:21.869724496 +0100
++++ b/src/opengl/eglcontext.cpp	2026-12-24 15:41:21.981724710 +0100
+@@ -21,6 +21,7 @@
+ #include "opengl/eglutils_p.h"
+ #include "opengl/glutils.h"
+ #include "utils/common.h"
++#include "utils/envvar.h"
+ 
+ #include <QOpenGLContext>
+ #include <drm_fourcc.h>
+@@ -184,6 +185,22 @@
+         return nullptr;
+     }
+ 
++    if (config == EGL_NO_CONFIG_KHR && !display->hasExtension(QByteArrayLiteral("EGL_KHR_no_config_context"))) {
++        const EGLint configAttribs[] = {
++            EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++            EGL_RED_SIZE, 8,
++            EGL_GREEN_SIZE, 8,
++            EGL_BLUE_SIZE, 8,
++            EGL_ALPHA_SIZE, 8,
++            EGL_NONE,
++        };
++        EGLint numConfigs = 0;
++        if (!eglChooseConfig(display->handle(), configAttribs, &config, 1, &numConfigs) || numConfigs < 1) {
++            qCCritical(KWIN_OPENGL) << "eglChooseConfig fallback failed" << getEglErrorString();
++            return EGL_NO_CONTEXT;
++        }
++    }
++
+     const bool haveRobustness = display->hasExtension(QByteArrayLiteral("EGL_EXT_create_context_robustness"));
+     const bool haveCreateContext = display->hasExtension(QByteArrayLiteral("EGL_KHR_create_context"));
+     const bool haveContextPriority = display->hasExtension(QByteArrayLiteral("EGL_IMG_context_priority"));
+@@ -408,8 +425,9 @@
+ bool EglContext::checkSupported() const
+ {
+     const bool supports3DTextures = hasVersion(Version(3, 0)) || hasOpenglExtension("GL_OES_texture_3D");
+-    const bool supportsUnpack = hasOpenglExtension(QByteArrayLiteral("GL_EXT_unpack_subimage"));
+-    const bool supportsBGRADownload = hasOpenglExtension(QByteArrayLiteral("GL_EXT_read_format_bgra"));
++    const bool supportsUnpack = hasVersion(Version(3, 0)) || hasOpenglExtension(QByteArrayLiteral("GL_EXT_unpack_subimage"));
++    const bool supportsBGRADownload = hasOpenglExtension(QByteArrayLiteral("GL_EXT_read_format_bgra"))
++        || environmentVariableBoolValue("KWIN_USE_SURFACELESS_EGL").value_or(false);
+ 
+     if (!supports3DTextures || !supportsUnpack || !supportsBGRADownload) {
+         return false;
+diff -ruN a/src/opengl/egldisplay.cpp b/src/opengl/egldisplay.cpp
+--- a/src/opengl/egldisplay.cpp	2026-12-24 15:41:21.625724033 +0100
++++ b/src/opengl/egldisplay.cpp	2026-12-24 15:41:21.741724252 +0100
+@@ -78,12 +78,16 @@
+ 
+     const auto extensions = QByteArray(eglQueryString(display, EGL_EXTENSIONS)).split(' ');
+ 
++    const bool allowNoConfigFallback = environmentVariableBoolValue("KWIN_USE_SURFACELESS_EGL").value_or(false);
+     const QByteArray requiredExtensions[] = {
+         QByteArrayLiteral("EGL_KHR_no_config_context"),
+         QByteArrayLiteral("EGL_KHR_surfaceless_context"),
+     };
+     for (const QByteArray &extensionName : requiredExtensions) {
+         if (!extensions.contains(extensionName)) {
++            if (allowNoConfigFallback && extensionName == QByteArrayLiteral("EGL_KHR_no_config_context")) {
++                continue;
++            }
+             qCWarning(KWIN_OPENGL) << extensionName << "extension is unsupported";
+             return nullptr;
+         }
+diff -ruN a/src/opengl/eglswapchain.cpp b/src/opengl/eglswapchain.cpp
+--- a/src/opengl/eglswapchain.cpp	2026-12-24 15:41:22.061724862 +0100
++++ b/src/opengl/eglswapchain.cpp	2026-12-24 15:41:22.145725022 +0100
+@@ -13,6 +13,7 @@
+ #include "core/renderdevice.h"
+ #include "core/syncobjtimeline.h"
+ #include "opengl/eglcontext.h"
++#include "opengl/egldisplay.h"
+ #include "opengl/glutils.h"
+ #include "utils/common.h"
+ 
+@@ -79,7 +80,12 @@
+ 
+ std::shared_ptr<EglSwapchainSlot> EglSwapchainSlot::create(const std::shared_ptr<EglContext> &context, GraphicsBuffer *buffer)
+ {
+-    auto texture = context->importDmaBufAsTexture(*buffer->dmabufAttributes());
++    std::shared_ptr<GLTexture> texture;
++    if (!context->displayObject()->nonExternalOnlySupportedDrmFormats().isEmpty()) {
++        texture = context->importDmaBufAsTexture(*buffer->dmabufAttributes());
++    } else {
++        texture = GLTexture::allocate(GL_RGBA8, buffer->size());
++    }
+     if (!texture) {
+         buffer->drop();
+         return nullptr;

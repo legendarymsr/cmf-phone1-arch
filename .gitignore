@@ -35,3 +35,5 @@ __pycache__/
 !/ksu-module/
 !/ksu-module/**
 !/cmf-phone1-arch-ksu.zip
+!/fork/
+!/fork/**
