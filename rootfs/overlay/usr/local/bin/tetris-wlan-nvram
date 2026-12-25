@@ -1,0 +1,19 @@
+#!/bin/sh
+# Mainline kernel only: give the Wi-Fi driver (mt7921, soc_nvram.c) the factory's calibration of
+# this phone's radio, which also holds the MAC address. It lies on the nvdata partition, which is
+# only read. Without it Wi-Fi works badly on 2.4 GHz and finds nothing on 5 GHz.
+set -e
+fw=/usr/lib/firmware/mediatek/mt6878_wifi_nvram.bin
+part=/dev/disk/by-partlabel/nvdata
+mnt=$(mktemp -d /run/nvdata.XXXXXX)
+trap 'umount "$mnt" 2>/dev/null || true; rmdir "$mnt"' EXIT
+mount -t ext4 -o ro,noload "$part" "$mnt"
+install -Dm600 "$mnt/APCFG/APRDEB/WIFI" "$fw"
+# a driver that started without the file has to start again
+drv=/sys/bus/platform/drivers/mt7921-soc
+for d in "$drv"/*.wifi; do
+    [ -e "$d" ] || continue
+    d=${d##*/}
+    echo "$d" > "$drv/unbind"
+    echo "$d" > "$drv/bind"
+done

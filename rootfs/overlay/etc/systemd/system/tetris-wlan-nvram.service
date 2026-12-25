@@ -1,0 +1,15 @@
+[Unit]
+Description=Calibration data for the mainline Wi-Fi driver (first start)
+# the vendor kernel gets them from the initramfs
+ConditionKernelVersion=>=7
+ConditionPathExists=!/usr/lib/firmware/mediatek/mt6878_wifi_nvram.bin
+Wants=dev-disk-by\x2dpartlabel-nvdata.device
+After=dev-disk-by\x2dpartlabel-nvdata.device
+Before=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tetris-wlan-nvram
+
+[Install]
+WantedBy=multi-user.target

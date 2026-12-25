@@ -280,5 +280,76 @@ their interrupt controller and creates the regulator devices (mainline's `mt6363
 our `mt6369-regulator`). That needed a fix to mainline's SPMI controller driver
 (`mainline/drivers/spmi/spmi-mtk-pmif.c`): it set up its software channel only after adding
 the bus, so a built-in PMIC driver that probed right away wrote its commands to the wrong
-register. With the MT6369's VTP regulator the touch controller answers. UFS and the display
-path are still missing.
+register. With the MT6369's VTP regulator the touch controller answers. UFS runs on mainline's
+`ufs-mediatek`; the firmware drives its M-PHY and power domain. Its core supply VEMC showed two
+bugs in mainline's `mt6363-regulator` (`mainline/drivers/regulator/mt6363-regulator.c`): it read
+1.2 V instead of 3.0 V. With storage, Arch Linux boots on 7.3 (`ROOTFS=1
+mainline/test/build-boot73.sh`): the storage is only read, all changes stay in RAM. The
+Nothing shell comes up too, software-rendered on the bootloader's framebuffer. CPU
+clocks (`mediatek-cpufreq-hw`), 23 temperature sensors (`mt6878-lvts.c`, read-only: the firmware
+runs them) and the power and volume keys work too. Writing to UFS is not tested; the display path
+and modem are still missing.
+
+Wi-Fi works as a station and as a hotspot (both tested on 2.4 GHz with WPA2) with mainline's `mt7921`, which gets a
+platform part in `mt7921/soc*.c`. The core is the MT7921's, but on the SoC's bus, and three things
+differ. The bootloader has already loaded the firmware, the driver only starts it. That firmware
+knows only MediaTek's older command set, so `soc_mcu.c` translates mt76's commands. And the radio's
+calibration data come from the phone's `nvdata` partition: the driver loads the file
+`APCFG/APRDEB/WIFI` from there as firmware `mediatek/mt6878_wifi_nvram.bin` (`soc_nvram.c`; it also
+holds the MAC address). Without it Wi-Fi runs uncalibrated and finds no 5 GHz networks. The file
+belongs to one phone, so it is not in this repository; the service `tetris-wlan-nvram` fetches it
+on the first start with a mainline kernel (the test initramfs copies it into the RAM overlay).
+
+The radio subsystem around the core has its own driver, `drivers/soc/mediatek/mt6878-consys.c`. It
+switches power, supplies and clocks on while one of the radios is in use, and gives each core a
+reset line that starts its boot ROM. The Wi-Fi driver uses that to start the firmware again after a
+crash, and to switch the core off during suspend (tested with `pm_test`, not with real sleep).
+The firmware's own power saving stays off because it lost packets in tests.
+
+As a hotspot the firmware sends the beacons itself; the driver hands it their contents. It drops
+frames for a station it is still setting up, so the driver waits for its answer before it lets the
+association be confirmed. Tested with one client. It can run beside a connection to a Wi-Fi
+network, on the same channel; `tetris-hotspot` sets that up through NetworkManager (tested with a
+simulated client).
+
+Bluetooth has a small driver of its own, `mainline/drivers/bluetooth/btmt6878.c`, because mainline's
+MediaTek drivers only know chips on USB, SDIO or a serial line. Here the core shares memory with
+the kernel: HCI packets go through two rings behind the firmware, and a register on each side works
+as a doorbell. The radio subsystem's driver switches the core on. The controller has no address of
+its own: the service `tetris-bt-addr@hci0`, started by a udev rule, reads the phone's address from
+`nvdata` (`APCFG/APRDEB/BT_Addr`) and hands it to the kernel. The bridge `tetris-bt-bridge` is not
+needed there. Voice does not go through the rings but through a small memory with an interrupt of
+its own; the driver turns it into ordinary HCI packets. That works for mSBC, which PipeWire codes
+itself, but not for the older CVSD. Tested are scans, pairing, data, music and voice with a PC as
+the other side, use beside Wi-Fi, a firmware crash and suspend (`pm_test`); real headphones and
+input devices are not.
+
+Sound needs three parts. The audio front end of the SoC (`mainline/sound/soc/mediatek/mt6878/`, on
+MediaTek's common code) moves the samples between memory and its ports: I2S port 4 with the
+speaker amplifier (mainline's `aw88261`), and the serial connection to the MT6369 PMIC. Its codec
+(`mainline/sound/soc/codecs/mt6369.c`) has the headphone and earpiece drivers and one microphone
+channel, used at a time for the phone's or the headset's microphone. The codec's 26 MHz clock is an
+output of the MT6685 clock chip (`clk-mt6685.c`). The PMIC sends its data with a clock of its own;
+when the card starts, it finds out by test pulses at which phase to sample them. Everything runs
+at 48 kHz, PipeWire converts the rest. The UCM profile `conf.d/mt6878` offers speaker, headphones,
+earpiece and both microphones. There is no jack detection yet, so headphones are chosen by hand,
+and they are not tested; speaker, earpiece and microphone are.
+
+The same MT6685 has the real-time clock (`mainline/drivers/rtc/rtc-mt6685.c`). The kernel takes its
+time from it at boot, and its alarm raises an interrupt over the SPMI bus, which also
+wakes the phone.
+
+Sleep works on mainline as "suspend to idle" (`echo freeze > /sys/power/state`). All devices and
+the CPUs are off, but not yet the parts of the SoC that they share, nor the memory; so it saves little
+so far. CPUs, clusters and the block around them (MCUSYS) also switch off when idle, through the firmware
+(PSCI); the system timer wakes them, as their own timers stop. Two bugs had to go first. The USB controller does not go to sleep with the VBUS
+that the driver forces, so mtu3 takes it back for that time. And the kernel switches the GPU's power
+domain on very early in resume, while device interrupts are still off; the answer of the GPU's
+firmware never arrived, so the mailbox interrupt now stays on. Wi-Fi, sound and rendering go on after a
+sleep, Bluetooth restarts and loses its connections. The installed system still forbids sleep, as
+the vendor kernel hangs in it.
+
+The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
+power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
+Mali-G615 from 26.3 on. simpledrm copies the GPU's frames with the CPU, so `apply-to-tree.sh` adds
+a cache sync there; without it parts of old frames can show.

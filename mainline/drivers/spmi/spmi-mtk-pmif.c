@@ -62,8 +62,6 @@ struct pmif_bus {
 	int irq;
 	struct clk_bulk_data clks[PMIF_MAX_CLKS];
 	size_t nclks;
-	u8 irq_min_sid;
-	u8 irq_max_sid;
 	u16 irq_en;
 	raw_spinlock_t	lock;
 };
@@ -476,34 +474,32 @@ static void mtk_spmi_handle_chained_irq(struct irq_desc *desc)
 	struct pmif_bus *pbus = irq_desc_get_handler_data(desc);
 	struct irq_chip *chip = irq_desc_get_chip(desc);
 	struct pmif *arb = to_mtk_pmif(pbus->ctrl);
-	u8 regidx_min, regidx_max;
 	bool irq_handled = false;
 	unsigned int i;
 
-	regidx_min = pbus->irq_min_sid / 4;
-	regidx_min += SPMI_SLV_3_0_EINT;
-
-	regidx_max = pbus->irq_max_sid / 4;
-	regidx_max += SPMI_SLV_3_0_EINT;
-
 	chained_irq_enter(chip, desc);
 
-	for (i = regidx_min; i <= regidx_max; i++) {
+	/*
+	 * All slaves, also those without a driver: a status left set would keep the level
+	 * interrupt asserted. The status is cleared first, so a new event is not lost.
+	 */
+	for (i = SPMI_SLV_3_0_EINT; i <= SPMI_SLV_F_C_EINT; i++) {
 		u32 val = mtk_spmi_readl(arb, pbus, i);
 
 		while (val) {
 			u8 bit = __ffs(val);
-			u8 bank = bit / 7;
+			u8 bank = bit / 8;
 			u8 sid = ((i - SPMI_SLV_3_0_EINT) * 4) + bank;
 
 			val &= ~(PMIF_RCS_IRQ_MASK << (8 * bank));
+			mtk_spmi_writel(arb, pbus, PMIF_RCS_IRQ_MASK << (8 * bank), i);
+			irq_handled = true;
 
 			/* Check if IRQs for this SID are enabled */
 			if (!(pbus->irq_en & BIT(sid)))
 				continue;
 
 			generic_handle_domain_irq_safe(pbus->dom, sid);
-			irq_handled = true;
 		}
 	}
 
@@ -578,12 +574,6 @@ static int mtk_spmi_rcs_irq_translate(struct irq_domain *d, struct irq_fwspec *f
 	*out_hwirq = intspec[0];
 	*out_type = intspec[2] & IRQ_TYPE_SENSE_MASK;
 
-	if (pbus->irq_min_sid > intspec[0])
-		pbus->irq_min_sid = intspec[0];
-
-	if (pbus->irq_max_sid < intspec[0])
-		pbus->irq_max_sid = intspec[0];
-
 	dev_dbg(dev, "Found SPMI IRQ %u (map: 0x%lx)\n", intspec[0], *out_hwirq);
 
 	return 0;
@@ -628,6 +618,13 @@ static const struct pmif_data mt6873_pmif_arb = {
 	.regs = mt6873_regs,
 	.spmimst_regs = mt6873_spmi_regs,
 	.soc_chan = 2,
+};
+
+static const struct pmif_data mt6878_pmif_arb = {
+	.regs = mt8195_regs,
+	.spmimst_regs = mt8195_spmi_regs,
+	.soc_chan = 2,
+	.spmi_ver = 2,
 };
 
 static const struct pmif_data mt8195_pmif_arb = {
@@ -842,6 +839,9 @@ static const struct of_device_id mtk_spmi_match_table[] = {
 	{
 		.compatible = "mediatek,mt6873-spmi",
 		.data = &mt6873_pmif_arb,
+	}, {
+		.compatible = "mediatek,mt6878-spmi",
+		.data = &mt6878_pmif_arb,
 	}, {
 		.compatible = "mediatek,mt8195-spmi",
 		.data = &mt8195_pmif_arb,

@@ -55,6 +55,17 @@
 #define MARK(step)	do { } while (0)
 #endif
 
+/*
+ * The display overlay engine (OVL0_2L) as LK leaves it: layer 0 scans out the splash
+ * framebuffer (simpledrm draws there), layer 1 the buffer behind it, blended on top, with
+ * LK's text ("Orange State ..."). No driver here knows that layer, so the text would stay on
+ * the screen for good. It is switched off, and its buffer cleared (transparent) as well.
+ */
+#define OVL0_SRC_CON		((volatile uint32_t *)0x1400202cUL)
+#define OVL0_L1_ADDR		((volatile uint32_t *)0x14002f60UL)
+#define OVL_L1_EN		(1U << 1)
+#define LK_TEXT_FB		0xfeac6000UL	/* 0xfe0d0000 + 1088 * 2400 * 4 */
+#define LK_TEXT_FB_SIZE		(1080UL * 2400 * 4)
 
 /* appended to LK's command line, set by the build (later parameters win) */
 #ifndef SHIM_BOOTARGS
@@ -115,6 +126,62 @@ static int have_region(const void *fdt, int parent, uint64_t base)
 	return 0;
 }
 
+static int contains(const char *s, const char *part)
+{
+	size_t n = strlen(part);
+
+	for (; s && *s; s++)
+		if (!strncmp(s, part, n))
+			return 1;
+	return 0;
+}
+
+static int find_region(const void *fdt, int parent, const char *part)
+{
+	int child;
+
+	fdt_for_each_subnode(child, fdt, parent)
+		if (contains(fdt_get_name(fdt, child, NULL), part))
+			return child;
+	return -1;
+}
+
+/*
+ * The GPU firmware's shared memory: LK allocates one block and picks the address. Our tree has
+ * two nodes for it, the part shared with the kernel and the log area behind it.
+ */
+static void place_gpueb(const void *lk, int lk_parent, void *fdt, int parent)
+{
+	int lk_node = find_region(lk, lk_parent, "GPUEB_SHARED");
+	int shared = find_region(fdt, parent, "gpueb@");
+	int log = find_region(fdt, parent, "gpueb-log@");
+	const fdt64_t *reg, *old;
+	uint64_t base, size, used;
+	fdt64_t val[2];
+	int len;
+
+	if (lk_node < 0 || shared < 0 || log < 0)
+		return;
+	reg = fdt_getprop(lk, lk_node, "reg", &len);
+	if (!reg || len < 16)
+		return;
+	old = fdt_getprop(fdt, shared, "reg", &len);
+	if (!old || len < 16)
+		return;
+	base = fdt64_ld(reg);
+	size = fdt64_ld(reg + 1);
+	used = fdt64_ld(old + 1);
+	if (size <= used)
+		return;
+	/* same length as before: nothing in the tree moves, the offsets stay valid */
+	fdt64_st(&val[0], base);
+	fdt64_st(&val[1], used);
+	fdt_setprop_inplace(fdt, shared, "reg", val, sizeof(val));
+	fdt64_st(&val[0], base + used);
+	fdt64_st(&val[1], size - used);
+	fdt_setprop_inplace(fdt, log, "reg", val, sizeof(val));
+}
+
 static void merge(const void *lk, void *fdt)
 {
 	int lk_node, node, child;
@@ -135,6 +202,7 @@ static void merge(const void *lk, void *fdt)
 			fdt_setprop_u32(fdt, node, "#size-cells", 2);
 			fdt_setprop(fdt, node, "ranges", NULL, 0);
 		}
+		place_gpueb(lk, lk_node, fdt, node);
 		fdt_for_each_subnode(child, lk, lk_node) {
 			const char *name = fdt_get_name(lk, child, NULL);
 			int len, n;
@@ -178,6 +246,39 @@ static void merge(const void *lk, void *fdt)
 	}
 }
 
+/*
+ * The efuse data (thermal calibration, ...) as LK passes it: a word count, then the words, at
+ * the efuse offsets. Our tree reads it from efuse_mem (nvmem-rmem).
+ */
+#define EFUSE_MEM		0xffffe000UL
+#define EFUSE_MEM_SIZE		0x1000UL
+
+static void copy_efuses(const void *lk)
+{
+	const uint32_t *tag;
+	uint32_t bytes;
+	int len;
+
+	memset((void *)EFUSE_MEM, 0, EFUSE_MEM_SIZE);
+	tag = fdt_getprop(lk, fdt_path_offset(lk, "/chosen"), "atag,devinfo", &len);
+	if (!tag || len < 4)
+		return;
+	bytes = tag[0] * 4;		/* the tag is little endian */
+	if (bytes > (uint32_t)len - 4)
+		bytes = len - 4;
+	if (bytes > EFUSE_MEM_SIZE)
+		bytes = EFUSE_MEM_SIZE;
+	memmove((void *)EFUSE_MEM, tag + 1, bytes);
+}
+
+static void hide_lk_text(void)
+{
+	if (!(*OVL0_SRC_CON & OVL_L1_EN) || *OVL0_L1_ADDR != LK_TEXT_FB)
+		return;
+	*OVL0_SRC_CON &= ~OVL_L1_EN;
+	memset((void *)LK_TEXT_FB, 0, LK_TEXT_FB_SIZE);
+}
+
 void shim_main(void *lk_fdt)
 {
 	uintptr_t image = (uintptr_t)payload_image;
@@ -210,6 +311,8 @@ void shim_main(void *lk_fdt)
 	MARK(3);
 	merge(lk_fdt, (void *)dtb);
 	fdt_pack((void *)dtb);
+	hide_lk_text();
+	copy_efuses(lk_fdt);
 	MARK(4);
 	*RGU_WDT_MODE = (*RGU_WDT_MODE & ~(WDT_MODE_IRQ_EN | WDT_MODE_DUAL_EN | 0xff000000U)) |
 			WDT_MODE_KEY;

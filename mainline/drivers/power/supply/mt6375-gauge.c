@@ -249,7 +249,7 @@ static void mt6375_gauge_poll(struct work_struct *work)
 		power_supply_changed(g->psy);
 	}
 out:
-	schedule_delayed_work(&g->work, msecs_to_jiffies(POLL_MS));
+	queue_delayed_work(system_freezable_wq, &g->work, msecs_to_jiffies(POLL_MS));
 }
 
 static const enum power_supply_property mt6375_gauge_props[] = {
@@ -398,7 +398,7 @@ static int mt6375_gauge_probe(struct platform_device *pdev)
 	ret = devm_delayed_work_autocancel(dev, &g->work, mt6375_gauge_poll);
 	if (ret)
 		return ret;
-	schedule_delayed_work(&g->work, msecs_to_jiffies(POLL_MS));
+	queue_delayed_work(system_freezable_wq, &g->work, msecs_to_jiffies(POLL_MS));
 	return 0;
 }
 

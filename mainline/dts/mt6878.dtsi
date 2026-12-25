@@ -16,6 +16,8 @@
 
 #include <dt-bindings/clock/mediatek,mt6878-clk.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
+#include <dt-bindings/power/mediatek,mt6878-power.h>
+#include <dt-bindings/reset/mediatek,mt6878-consys.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/phy/phy.h>
@@ -34,6 +36,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x000>;
+			performance-domains = <&performance 0>;
+			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -42,6 +47,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x100>;
+			performance-domains = <&performance 0>;
+			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -50,6 +58,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x200>;
+			performance-domains = <&performance 0>;
+			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -58,6 +69,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a55";
 			reg = <0x300>;
+			performance-domains = <&performance 0>;
+			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <267>;
 		};
@@ -66,6 +80,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x400>;
+			performance-domains = <&performance 1>;
+			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -74,6 +91,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x500>;
+			performance-domains = <&performance 1>;
+			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -82,6 +102,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x600>;
+			performance-domains = <&performance 1>;
+			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -90,6 +113,9 @@
 			device_type = "cpu";
 			compatible = "arm,cortex-a78";
 			reg = <0x700>;
+			performance-domains = <&performance 1>;
+			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
+			#cooling-cells = <2>;
 			enable-method = "psci";
 			capacity-dmips-mhz = <1024>;
 		};
@@ -122,6 +148,65 @@
 				};
 			};
 		};
+
+		/* the firmware also knows a deeper one (0x020100ff), not used yet */
+		idle-states {
+			entry-method = "psci";
+
+			cpuoff_l: cpuoff-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <25>;
+				exit-latency-us = <57>;
+				min-residency-us = <5700>;
+			};
+
+			cpuoff_b: cpuoff-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x00010000>;
+				local-timer-stop;
+				entry-latency-us = <35>;
+				exit-latency-us = <82>;
+				min-residency-us = <1890>;
+			};
+
+			clusteroff_l: clusteroff-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <57>;
+				exit-latency-us = <134>;
+				min-residency-us = <5700>;
+			};
+
+			clusteroff_b: clusteroff-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x01010001>;
+				local-timer-stop;
+				entry-latency-us = <50>;
+				exit-latency-us = <144>;
+				min-residency-us = <2460>;
+			};
+			mcusysoff_l: mcusysoff-l {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x02010007>;
+				local-timer-stop;
+				entry-latency-us = <863>;
+				exit-latency-us = <1237>;
+				min-residency-us = <5700>;
+			};
+
+			mcusysoff_b: mcusysoff-b {
+				compatible = "arm,idle-state";
+				arm,psci-suspend-param = <0x02010007>;
+				local-timer-stop;
+				entry-latency-us = <648>;
+				exit-latency-us = <1172>;
+				min-residency-us = <4570>;
+			};
+
+		};
 	};
 
 	clk26m: oscillator-26m {
@@ -129,6 +214,15 @@
 		#clock-cells = <0>;
 		clock-frequency = <26000000>;
 		clock-output-names = "clk26m";
+	};
+
+	clk13m: fixed-factor-clock-13m {
+		compatible = "fixed-factor-clock";
+		#clock-cells = <0>;
+		clocks = <&clk26m>;
+		clock-mult = <1>;
+		clock-div = <2>;
+		clock-output-names = "clk13m";
 	};
 
 	clk32k: oscillator-32k {
@@ -164,6 +258,16 @@
 		#size-cells = <2>;
 		ranges;
 
+		/*
+		 * CPU clocks and voltages: the MCUPM firmware (loaded by the bootloader) does the
+		 * switching; it gives its frequency tables and takes the requests in SRAM.
+		 */
+		performance: performance-controller@11bc10 {
+			compatible = "mediatek,cpufreq-hw";
+			reg = <0 0x0011bc10 0 0x120>, <0 0x0011bd30 0 0x120>;
+			#performance-domain-cells = <1>;
+		};
+
 		gic: interrupt-controller@c000000 {
 			compatible = "arm,gic-v3";
 			#interrupt-cells = <4>;
@@ -187,7 +291,7 @@
 
 		/* clock controllers (drivers/clk/mediatek/clk-mt6878-*.c) */
 		topckgen: clock-controller@10000000 {
-			compatible = "mediatek,mt6878-topckgen";
+			compatible = "mediatek,mt6878-topckgen", "syscon";
 			reg = <0 0x10000000 0 0x1000>;
 			#clock-cells = <1>;
 		};
@@ -226,6 +330,43 @@
 			compatible = "mediatek,mt6878-ufscfg-pdn";
 			reg = <0 0x112bb000 0 0x1000>;
 			#clock-cells = <1>;
+			#reset-cells = <1>;
+		};
+
+		/*
+		 * UFS host. No "phys": on this SoC the M-PHY is run by the firmware (the vendor's
+		 * PHY driver does nothing for "mphy-ver" 1), and so is the power domain, through
+		 * SMC calls (ufs-rtff-mtcmos).
+		 */
+		ufshci: ufshci@112b0000 {
+			compatible = "mediatek,mt6878-ufshci", "mediatek,mt8183-ufshci";
+			reg = <0 0x112b0000 0 0x2300>;
+			interrupts = <GIC_SPI 393 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&topckgen CLK_TOP_UFS_SEL>,
+				 <&topckgen CLK_TOP_AES_UFSFDE_SEL>,
+				 <&topckgen CLK_TOP_UFS_MBIST_SEL>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_TX_SYM>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM0>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM1>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SYS>,
+				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SAP_CFG>,
+				 <&ufscfg_ao CLK_UFSAO_PHY_TOP_AHB_S_BUS>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AES>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AHB>,
+				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AXI>;
+			clock-names = "ufs_sel", "ufs_fde", "ufs_mbist",
+				      "unipro_tx_sym", "unipro_rx_sym0", "unipro_rx_sym1",
+				      "unipro_sys", "unipro_phy_sap", "phy_top_ahb_s_bus",
+				      "ufshci_ufs", "ufshci_aes", "ufshci_ufs_ahb",
+				      "ufshci_aes_axi";
+			freq-table-hz = <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>,
+					<0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>;
+			resets = <&ufscfg_pdn 0>, <&ufscfg_pdn 1>, <&ufscfg_pdn 2>;
+			reset-names = "unipro_rst", "crypto_rst", "hci_rst";
+			mediatek,ufs-disable-mcq;
+			mediatek,ufs-rtff-mtcmos;
+			status = "disabled";
 		};
 
 		imp_iic_wrap_e: clock-controller@11c25000 {
@@ -302,8 +443,70 @@
 		 * SPMI bus to the PMICs (MT6363, MT6369, MT6319), laid out as on MT8195. The PMIF
 		 * sits in the always-on VLP domain; the driver only turns these clocks on.
 		 */
+		/* sensors set up and also used by the firmware, only read here */
+		lvts: thermal-sensor@10315000 {
+			compatible = "mediatek,mt6878-lvts";
+			reg = <0 0x10315000 0 0x1000>, <0 0x10316000 0 0x1000>;
+			#thermal-sensor-cells = <1>;
+			status = "disabled";
+		};
+
+		/* Mali-G615 MC2 (r1p3) */
+		gpu: gpu@13000000 {
+			compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
+			reg = <0 0x13000000 0 0x480000>;
+			interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
+				     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
+			interrupt-names = "job", "mmu", "gpu";
+			clocks = <&gpufreq 0>;
+			clock-names = "core";
+			nvmem-cells = <&gpu_shader_present>;
+			nvmem-cell-names = "shader-present";
+			power-domains = <&gpufreq>;
+			#cooling-cells = <2>;
+			status = "disabled";
+		};
+
+		/*
+		 * The GPUEB, a controller with its own firmware (started by the bootloader),
+		 * switches the GPU's power, clocks and voltages on request.
+		 */
+		gpufreq: power-controller@13c3fd1c {
+			compatible = "mediatek,mt6878-gpufreq";
+			reg = <0 0x13c3fd1c 0 0x64>, <0 0x13f90000 0 0x2000>;
+			reg-names = "gpr", "rpc";
+			clocks = <&clk26m>;
+			clock-names = "eb";
+			mboxes = <&gpueb_mbox 1>, <&gpueb_mbox 2>;
+			mbox-names = "gpufreq", "sleep";
+			memory-region = <&gpueb_shared>;
+			#clock-cells = <1>;
+			#nvmem-cell-cells = <0>;
+			#power-domain-cells = <0>;
+			status = "disabled";
+
+			gpu_shader_present: shader-present {
+			};
+		};
+
+		gpueb_mbox: mailbox@13c3fd80 {
+			compatible = "mediatek,mt6878-gpueb-mbox";
+			reg = <0 0x13c3fd80 0 0x280>, <0 0x13c62000 0 0x7c>;
+			reg-names = "data", "ctl";
+			interrupts = <GIC_SPI 273 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&clk26m>;
+			#mbox-cells = <1>;
+			status = "disabled";
+		};
+
 		spmi: spmi@1cc04000 {
 			compatible = "mediatek,mt6878-spmi", "mediatek,mt8195-spmi";
+			/* the PMICs' interrupts (RCS), an internal line of the pin controller */
+			interrupts-extended = <&pio 212 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "rcs";
+			interrupt-controller;
+			#interrupt-cells = <3>;
 			reg = <0 0x1cc04000 0 0x900>, <0 0x1cc01000 0 0x100>;
 			reg-names = "pmif", "spmimst";
 			clocks = <&vlpckgen CLK_VLP_PWRAP_ULPOSC_SEL>, <&clk26m>,
@@ -312,6 +515,13 @@
 			#address-cells = <2>;
 			#size-cells = <0>;
 			status = "disabled";
+		};
+		/* wakes the CPUs whose own timer stops in an idle state */
+		systimer: timer@1cc10000 {
+			compatible = "mediatek,mt6878-timer", "mediatek,mt6765-timer";
+			reg = <0 0x1cc10000 0 0x1000>;
+			interrupts = <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&clk13m>;
 		};
 
 		uart0: serial@11001000 {
@@ -329,6 +539,32 @@
 			interrupts = <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH 0>;
 			clocks = <&clk26m>, <&pericfg_ao CLK_PERAOP_UART1>;
 			clock-names = "baud", "bus";
+			status = "disabled";
+		};
+
+		afe: audio-controller@11050000 {
+			compatible = "mediatek,mt6878-afe";
+			reg = <0 0x11050000 0 0x9000>;
+			interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+				 <&topckgen CLK_TOP_AUDIO_H_SEL>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO0>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO1>,
+				 <&pericfg_ao CLK_PERAOP_AUDIO2>,
+				 <&topckgen CLK_TOP_AUD_2_SEL>,
+				 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
+			clock-names = "intbus", "h", "slv", "mst", "intbus-peri",
+				      "apll2", "engen2";
+			assigned-clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
+					  <&topckgen CLK_TOP_AUDIO_H_SEL>,
+					  <&topckgen CLK_TOP_AUD_2_SEL>,
+					  <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
+			assigned-clock-parents = <&topckgen CLK_TOP_TCK_26M_MX9>,
+						 <&topckgen CLK_TOP_TCK_26M_MX9>,
+						 <&topckgen CLK_TOP_APLL2>,
+						 <&topckgen CLK_TOP_APLL2_D4>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
+			mediatek,topckgen = <&topckgen>;
 			status = "disabled";
 		};
 
@@ -537,6 +773,63 @@
 			#address-cells = <1>;
 			#size-cells = <0>;
 			status = "disabled";
+		};
+
+		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
+		consys: consys@18000000 {
+			compatible = "mediatek,mt6878-consys";
+			reg = <0 0x18000000 0 0x700000>, <0 0x18800000 0 0x30000>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
+			mediatek,topckgen = <&topckgen>;
+			#reset-cells = <1>;
+			#address-cells = <2>;
+			#size-cells = <2>;
+			ranges;
+			status = "disabled";
+
+			/* an MT7921 core; it reaches only the memory the bootloader opened for it */
+			consys_wifi: wifi@18000000 {
+				compatible = "mediatek,mt6878-wmac";
+				reg = <0 0x18000000 0 0x700000>;
+				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
+				resets = <&consys MT6878_CONSYS_RST_WIFI>;
+				reset-names = "consys";
+			};
+
+			/* the doorbells (the data goes through the firmware's memory), then voice */
+			consys_bt: bluetooth@1803f000 {
+				compatible = "mediatek,mt6878-bluetooth";
+				reg = <0 0x1803f000 0 0x100>, <0 0x18830000 0 0x2000>,
+				      <0 0x18840000 0 0x20000>;
+				interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>,
+					     <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH 0>;
+				resets = <&consys MT6878_CONSYS_RST_BT>;
+			};
+		};
+
+		scpsys: syscon@1c001000 {
+			compatible = "mediatek,mt6878-scpsys", "syscon", "simple-mfd";
+			reg = <0 0x1c001000 0 0x1000>;
+
+			spm: power-controller {
+				compatible = "mediatek,mt6878-power-controller";
+				access-controllers = <&infracfg_ao>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				#power-domain-cells = <1>;
+
+				power-domain@0 {
+					reg = <MT6878_POWER_DOMAIN_CONN>;
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@1 {
+					reg = <MT6878_POWER_DOMAIN_AUDIO>;
+					clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
+					clock-names = "audio";
+					#power-domain-cells = <0>;
+				};
+			};
 		};
 	};
 };

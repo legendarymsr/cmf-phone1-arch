@@ -15,7 +15,11 @@ hooks) to mainline Linux, so that the phone can run a current mainline kernel (7
 | `Documentation/devicetree/bindings/leds/ti,lm3644.yaml` | its device-tree binding |
 | `dts/tetris-lm3644-flash.dtsi` | the flash LED node for the CMF Phone 1 |
 | `dts/tetris-hl5280-audioswitch.dtsi` | the USB-C audio switch for mainline's `fsa4480` driver (no port needed) |
-| `dts/tetris-aw88261-speaker.dtsi` | the speaker amplifier for mainline's `aw88261` driver (no port needed) |
+| `dts/tetris-aw88261-speaker.dtsi` | the sound card, and the speaker amplifier for mainline's `aw88261` driver (no port needed) |
+| `sound/soc/mediatek/mt6878/` | audio front end of the MT6878 (playback to speaker and PMIC codec, capture) and the sound card |
+| `sound/soc/codecs/mt6369.c` | codec of the MT6369 PMIC: headphones, earpiece, microphones |
+| `drivers/mfd/mt6685.c`, `drivers/clk/mediatek/clk-mt6685.c`, `drivers/rtc/rtc-mt6685.c` | MT6685 clock chip on SPMI: the codec's 26 MHz clock and the real-time clock |
+| `Documentation/devicetree/bindings/sound/mediatek,mt6878-*.yaml`, `.../mfd/mediatek,mt6685.yaml` | their bindings (the codec's is in `mediatek,mt6363.yaml`) |
 | `tests/check_aw88261_acf.py` | checks the amplifier's ACF file against the mainline loader |
 | `drivers/mfd/mt6375.c` | MT6375 SubPMIC core (regmap over its I2C addresses, regmap-irq) |
 | `drivers/usb/typec/tcpm/tcpci_mt6375.c` | MT6375 Type-C port controller on the TCPCI core |

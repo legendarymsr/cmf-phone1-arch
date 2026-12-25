@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/thermal/mediatek,mt6878-lvts.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 thermal sensors (LVTS)
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+description:
+  Low voltage thermal sensors of the MT6878. The firmware sets up the
+  controllers and keeps using them; the operating system only reads the
+  measured values.
+
+$ref: thermal-sensor.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6878-lvts
+
+  reg:
+    items:
+      - description: controllers of the AP domain (SoC, APU, modem)
+      - description: controllers of the MCU domain (CPU cores, DSU)
+
+  nvmem-cells:
+    items:
+      - description: golden temperature and the first sensors' count values
+      - description: count values of the remaining sensors
+
+  nvmem-cell-names:
+    items:
+      - const: calib-1
+      - const: calib-2
+
+  "#thermal-sensor-cells":
+    const: 1
+
+required:
+  - compatible
+  - reg
+  - nvmem-cells
+  - nvmem-cell-names
+  - "#thermal-sensor-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        thermal-sensor@10315000 {
+            compatible = "mediatek,mt6878-lvts";
+            reg = <0 0x10315000 0 0x1000>, <0 0x10316000 0 0x1000>;
+            nvmem-cells = <&lvts_calib1>, <&lvts_calib2>;
+            nvmem-cell-names = "calib-1", "calib-2";
+            #thermal-sensor-cells = <1>;
+        };
+    };

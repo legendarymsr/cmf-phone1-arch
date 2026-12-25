@@ -76,6 +76,7 @@ usb_gadget() {
     telnetd -l /bin/sh
     # a shell on the ACM serial port too
     (while :; do setsid sh -c 'exec sh </dev/ttyGS0 >/dev/ttyGS0 2>&1'; sleep 1; done) &
+    ACM=$!
     log "usb: gadget on $udc, state $(cat /sys/class/udc/$udc/state)"
 }
 usb_gadget && USB=1
@@ -107,11 +108,56 @@ save_log
 
 # our ports (the MT6375 core is built in)
 for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
-         leds-lm3644 fsa4480 snd-soc-aw88261; do
+         leds-lm3644 fsa4480 snd-soc-aw88261 snd-soc-mt6369 mt6878-afe-pcm mt6878-card; do
     # module.param=value from the command line (busybox modprobe does not read it)
     opts=$(tr ' ' '\n' < /proc/cmdline | sed -n "s/^$(echo $m | tr - _)\.//p")
     dump "modprobe $m $opts" modprobe "$m" $opts
 done
+part() { for u in /sys/class/block/*/uevent; do grep -qx "PARTNAME=$1" "$u" && echo /dev/$(sed -n 's/^DEVNAME=//p' "$u") && return; done; }
+# tetris73.root=1: start the Arch system from userdata. The storage is only read (read-only
+# block devices, no journal replay); all changes go to an overlay in RAM. The services for the
+# vendor kernel are masked (the graphical session stays: without the Android container it
+# takes its software mode, DRM + pixman); boot73/guard ends the run.
+boot_arch() {
+    for d in /sys/class/block/sd*; do [ -e "$d" ] && blockdev --setro /dev/${d##*/}; done
+    dev=$(part userdata)
+    [ -n "$dev" ] || { log "arch: no userdata"; return 1; }
+    mkdir -p /lower /rw /newroot
+    mount -t ext4 -o ro,noload "$dev" /lower || { log "arch: mounting $dev failed"; return 1; }
+    mount -t tmpfs -o size=2g tmpfs /rw && mkdir /rw/upper /rw/work
+    mount -t overlay -o lowerdir=/lower,upperdir=/rw/upper,workdir=/rw/work overlay /newroot ||
+        { log "arch: overlay failed"; return 1; }
+    nr=/newroot; un=$nr/etc/systemd/system
+    for s in $(cd /lower/etc/systemd/system && find . -name 'tetris-*.service' ! -name tetris-phosh.service | sed 's#.*/##' | sort -u) \
+             ollama.service ModemManager.service docker.service docker.socket \
+             NetworkManager-wait-online.service systemd-networkd-wait-online.service; do
+        rm -f $un/$s; ln -s /dev/null $un/$s
+    done
+    mkdir -p $nr/usr/local/lib/tetris73 $un/sysinit.target.wants $nr/usr/lib/modules
+    cp /bin/memwrite /bin/mmio /bin/reboot-mode /guard $nr/usr/local/lib/tetris73/
+    cp -r /lib/modules/$(uname -r) $nr/usr/lib/modules/
+    # the factory's calibration of the radio, for the Wi-Fi driver (into the overlay only)
+    nv=$(part nvdata); mkdir -p /nvdata $nr/usr/lib/firmware/mediatek
+    if [ -n "$nv" ] && mount -t ext4 -o ro,noload "$nv" /nvdata; then
+        cp /nvdata/APCFG/APRDEB/WIFI $nr/usr/lib/firmware/mediatek/mt6878_wifi_nvram.bin ||
+            log "arch: no Wi-Fi calibration data"
+        umount /nvdata
+    fi
+    printf '[Unit]\nDefaultDependencies=no\n[Service]\nExecStart=/usr/local/lib/tetris73/guard\n' > $un/tetris73-guard.service
+    ln -s ../tetris73-guard.service $un/sysinit.target.wants/
+    log "arch: switch_root, overlay on $dev"
+    save_log
+    killall telnetd udhcpd 2>/dev/null; kill $ACM 2>/dev/null
+    # if the guard never ends the run: a panic 3 min later (shell builtins only, the
+    # initramfs is gone by then); the watchdog feeders of the init keep running
+    mkfifo /tmp/dead
+    hold=$(sed -n 's/.*tetris73\.hold=\([0-9]*\).*/\1/p' /proc/cmdline)
+    (exec 9<>/tmp/dead 8>/proc/sysrq-trigger; read -t $((${hold:-240} + 180)) x <&9; echo c >&8) &
+    for m in sys/kernel/config sys/kernel/debug dev/pts; do umount /$m 2>/dev/null; done
+    for m in dev proc sys; do mount --move /$m $nr/$m; done
+    exec switch_root $nr /usr/lib/systemd/systemd
+}
+if grep -qw tetris73.root=1 /proc/cmdline; then boot_arch; fi
 sleep 5
 dump i2c ls /sys/bus/i2c/devices
 dump drivers sh -c 'for d in /sys/bus/i2c/devices/*/driver /sys/bus/platform/devices/*mt6375*/driver; do [ -e "$d" ] && echo "$(basename $(dirname $d)) -> $(basename $(readlink $d))"; done'
@@ -130,6 +176,21 @@ dump clk-orphans cat /sys/kernel/debug/clk/clk_orphan_summary
 # MT6363/MT6369 on SPMI: the PMICs and their regulators (compare with the vendor's /sys/class/regulator)
 dump pmic sh -c 'ls /sys/bus/spmi/devices; dmesg | grep -i -E "spmi|pmic|mt636|regulator" | tail -20'
 dump regulators sh -c 'for r in /sys/class/regulator/regulator.*; do echo "$(cat $r/name) $(cat $r/state 2>/dev/null) $(cat $r/microvolts 2>/dev/null) users=$(cat $r/num_users)"; done'
+# UFS, read-only: every block device is set read-only first and userdata (the Arch system) is
+# mounted without replaying its journal, so nothing on the storage changes. The hash of boot_a
+# can be compared with the one the vendor system reads.
+for d in /sys/class/block/sd*; do [ -e "$d" ] && blockdev --setro /dev/${d##*/}; done
+dump ufs sh -c 'dmesg | grep -v tetris73: | grep -i -E "ufs|112b|scsi|sd[a-z]" | tail -60'
+dump ufs-blk sh -c 'for d in /sys/block/sd*; do echo "$(basename $d): $(cat $d/device/vendor) $(cat $d/device/model) $(cat $d/size) sectors, $(ls -d $d/sd* 2>/dev/null | wc -l) partitions"; done'
+if [ -n "$(part boot_a)" ]; then
+    dump ufs-boot_a sha256sum $(part boot_a)
+    dump ufs-speed sh -c "dd if=$(part userdata) of=/dev/null bs=1M count=512 2>&1 | tail -1"
+    mkdir -p /mnt/root
+    dump ufs-mount mount -t ext4 -o ro,noload $(part userdata) /mnt/root
+    dump ufs-root sh -c 'head -3 /mnt/root/etc/os-release; ls /mnt/root; ls -la /mnt/root/usr/lib/systemd/systemd'
+    umount /mnt/root 2>/dev/null
+    dump ufs-after sh -c 'dmesg | grep -v tetris73: | grep -i -E "ufs|112b" | grep -i -E "err|fail|abort|reset|timeout" | tail -20'
+fi
 dump dmesg-errors sh -c 'dmesg | grep -i -E "error|fail|unable|cannot" | tail -40'
 
 # something on the screen, if the framebuffer is the one shown
@@ -187,6 +248,9 @@ echo "" > /sys/kernel/config/usb_gadget/g1/UDC 2>/dev/null
 echo 11201000.usb > /sys/bus/platform/drivers/mtu3/unbind 2>/dev/null
 mmio 0x1c00a020 0
 sync
+# a driver that hangs can block the reboot for good: stop feeding the watchdogs (killed, they stay
+# armed), so that they reset the phone then
+killall -9 watchdog
 reboot-mode bootloader
 sleep 10
 reboot -f

@@ -1,0 +1,94 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/mfd/mediatek,mt6685.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6685 clock chip
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+description:
+  The MT6685 on the SPMI bus has the 26 MHz crystal oscillator of a phone,
+  buffers its clock for the other chips, and contains the real-time clock.
+
+properties:
+  compatible:
+    const: mediatek,mt6685
+
+  reg:
+    maxItems: 1
+
+  clock-controller:
+    type: object
+    additionalProperties: false
+    description:
+      The clock buffers. The clock numbers are in
+      include/dt-bindings/clock/mediatek,mt6685-clk.h.
+
+    properties:
+      compatible:
+        const: mediatek,mt6685-clk
+
+      clocks:
+        items:
+          - description: the 26 MHz oscillator
+
+      "#clock-cells":
+        const: 1
+
+    required:
+      - compatible
+      - clocks
+      - "#clock-cells"
+
+  rtc:
+    type: object
+    $ref: /schemas/rtc/rtc.yaml#
+    unevaluatedProperties: false
+    description: The real-time clock.
+
+    properties:
+      compatible:
+        const: mediatek,mt6685-rtc
+
+      interrupts:
+        maxItems: 1
+        description: The chip's interrupt through the SPMI controller.
+
+    required:
+      - compatible
+      - interrupts
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/spmi/spmi.h>
+
+    spmi {
+        #address-cells = <2>;
+        #size-cells = <0>;
+
+        pmic@9 {
+            compatible = "mediatek,mt6685";
+            reg = <0x9 SPMI_USID>;
+
+            clock-controller {
+                compatible = "mediatek,mt6685-clk";
+                clocks = <&clk26m>;
+                #clock-cells = <1>;
+            };
+
+            rtc {
+                compatible = "mediatek,mt6685-rtc";
+                interrupts = <0x9 0 IRQ_TYPE_LEVEL_HIGH>;
+            };
+        };
+    };

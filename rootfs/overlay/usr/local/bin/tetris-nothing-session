@@ -33,6 +33,14 @@ if [ "$(cat /run/tetris-phosh/mode 2>/dev/null)" = gpu ]; then
     fi
 else
     export WLR_RENDERER=pixman
+    # mainline kernel: the GPU has a DRM driver of its own (panthor), the display another one
+    # (simpledrm). Mesa knows this GPU since 26.3; an older one would render on the CPU.
+    for node in /sys/class/drm/renderD*; do
+        [ "$(basename "$(readlink "$node/device/driver")")" = panthor ] || continue
+        if eglinfo -B -p gbm 2>/dev/null | grep -q Panfrost; then
+            export WLR_RENDERER=gles2 WLR_RENDER_DRM_DEVICE="/dev/dri/${node##*/}"
+        fi
+    done
     CHILD="env"
 fi
 

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
- * and 5 as in the vendor device tree. Only the regulators our devices use are described;
+ * and 5 as in the vendor device tree, and the MT6685 clock chip with
+ * the real-time clock (ID 9). Only the regulators our devices use are described;
  * the others are registered without constraints and stay as the bootloader left them.
  */
+#include <dt-bindings/clock/mediatek,mt6685-clk.h>
 #include <dt-bindings/spmi/spmi.h>
 
 &spmi {
@@ -12,23 +14,71 @@
 	mt6363: pmic@4 {
 		compatible = "mediatek,mt6363";
 		reg = <0x4 SPMI_USID>;
+		interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-controller;
 		#interrupt-cells = <3>;
 		#address-cells = <1>;
 		#size-cells = <0>;
 
+		keys {
+			compatible = "mediatek,mt6363-keys";
+			interrupts = <0x4 48 IRQ_TYPE_LEVEL_HIGH>, <0x4 49 IRQ_TYPE_LEVEL_HIGH>,
+				     <0x4 51 IRQ_TYPE_LEVEL_HIGH>, <0x4 52 IRQ_TYPE_LEVEL_HIGH>;
+			interrupt-names = "powerkey", "homekey", "powerkey_r", "homekey_r";
+
+			power-key {
+				linux,keycodes = <KEY_POWER>;
+				wakeup-source;
+			};
+
+			/* the PMIC's second key input */
+			home-key {
+				linux,keycodes = <KEY_VOLUMEUP>;
+			};
+		};
+
 		/* register offsets in the driver are relative to 0x30 */
 		mt6363_regulators: regulators@30 {
 			compatible = "mediatek,mt6363-regulator";
 			reg = <0x30>;
+
+			/*
+			 * UFS: core supply (3.0 V) and I/O supply (also the pad supply of some
+			 * GPIOs). On for good and without voltage limits, so nothing but the
+			 * bootloader's setting and calibration is ever written.
+			 */
+			mt6363_vemc: vemc {
+				regulator-name = "vemc";
+				regulator-always-on;
+			};
+
+			mt6363_vufs18: vufs18 {
+				regulator-name = "vufs18";
+				regulator-always-on;
+			};
+
+			/* radio chip MT6631: I/O; no limits, it keeps the calibrated 1.82 V */
+			mt6363_vrfio18: vrf-io18 {
+				regulator-name = "vrfio18";
+			};
 		};
 	};
 
 	mt6369: pmic@5 {
 		compatible = "mediatek,mt6369";
 		reg = <0x5 SPMI_USID>;
+		interrupts = <0x5 0 IRQ_TYPE_LEVEL_HIGH>;
 		interrupt-controller;
 		#interrupt-cells = <3>;
+
+		/* headphones, earpiece and microphones */
+		mt6369_codec: codec {
+			compatible = "mediatek,mt6369-codec";
+			clocks = <&mt6685_clk MT6685_CLK_XO_BBCK5>;
+			clock-names = "dcxo";
+			vaud28-supply = <&mt6369_vaud28>;
+			#sound-dai-cells = <0>;
+		};
 
 		regulators {
 			compatible = "mediatek,mt6369-regulator";
@@ -39,6 +89,40 @@
 				regulator-min-microvolt = <3000000>;
 				regulator-max-microvolt = <3000000>;
 			};
+
+			/* radio chip MT6631: Wi-Fi/Bluetooth and FM/GNSS */
+			mt6369_vcn33_1: vcn33-1 {
+				regulator-name = "vcn33-1";
+				regulator-min-microvolt = <3300000>;
+				regulator-max-microvolt = <3300000>;
+			};
+
+			mt6369_vcn33_2: vcn33-2 {
+				regulator-name = "vcn33-2";
+				regulator-min-microvolt = <2800000>;
+				regulator-max-microvolt = <2800000>;
+			};
+
+			/* the codec; no limits, it keeps the calibrated 2.8 V */
+			mt6369_vaud28: vaud28 {
+				regulator-name = "vaud28";
+			};
+		};
+	};
+
+	pmic@9 {
+		compatible = "mediatek,mt6685";
+		reg = <0x9 SPMI_USID>;
+
+		mt6685_clk: clock-controller {
+			compatible = "mediatek,mt6685-clk";
+			clocks = <&clk26m>;
+			#clock-cells = <1>;
+		};
+
+		rtc {
+			compatible = "mediatek,mt6685-rtc";
+			interrupts = <0x9 0 IRQ_TYPE_LEVEL_HIGH>;
 		};
 	};
 };

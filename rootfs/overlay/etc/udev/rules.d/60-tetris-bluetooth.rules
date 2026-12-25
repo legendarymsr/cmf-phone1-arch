@@ -1,0 +1,2 @@
+# Mainline kernel: the Bluetooth controller waits for its address (tetris-bt-addr)
+ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci[0-9]*", KERNELS=="1803f000.bluetooth", TAG+="systemd", ENV{SYSTEMD_WANTS}+="tetris-bt-addr@$kernel.service"

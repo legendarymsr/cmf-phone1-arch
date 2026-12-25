@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * CMF Phone 1 (Tetris): speaker amplifier on I2C6, for the mainline aw88261 driver
- * (sound/soc/codecs/aw88261.c). No port is needed: the chip the vendor tree calls
+ * CMF Phone 1 (Tetris): the sound card, and its speaker amplifier on I2C6, for the mainline
+ * aw88261 driver (sound/soc/codecs/aw88261.c). No port is needed: the chip the vendor tree calls
  * "awinic,aw882xx_smartpa" answers with chip id 0x2113 (AW88261_CHIP_ID).
  *
  * firmware-name points at the vendor's ACF file, which passes mainline's checks and has a
@@ -9,17 +9,95 @@
  * mainline/tests/check_aw88261_acf.py. Copy it from /vendor/firmware to /lib/firmware.
  *
  * The vendor node has no reset pin and no supply; its irq-gpio (GPIO 41) is not used by
- * the mainline driver. The DAI is linked into the sound card of the MT6878 AFE, which has
- * no mainline driver yet.
+ * the mainline driver. The amplifier hangs on I2S port 4 of the MT6878's audio front end;
+ * headphones, earpiece and microphones on the codec of the MT6369 PMIC (tetris-pmic.dtsi).
  */
 
 &i2c6 {
-	speaker-amp@34 {
+	speaker_amp: speaker-amp@34 {
 		compatible = "awinic,aw88261";
 		reg = <0x34>;
 		#sound-dai-cells = <0>;
 		firmware-name = "aw882xx_acf.bin";
 		awinic,audio-channel = <0>;
 		sound-name-prefix = "Speaker";
+	};
+};
+
+&afe {
+	pinctrl-names = "default", "sleep";
+	pinctrl-0 = <&i2s4_pins>, <&mtkaif_pins>;
+	pinctrl-1 = <&i2s4_sleep_pins>, <&mtkaif_sleep_pins>;
+	status = "okay";
+};
+
+&pio {
+	/* function 2: I2SIN4 bit clock, frame clock and data, I2SOUT4 data */
+	i2s4_pins: i2s4-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(42) | 2)>, <(MTK_PIN_NO(43) | 2)>,
+				 <(MTK_PIN_NO(45) | 2)>, <(MTK_PIN_NO(44) | 2)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	i2s4_sleep_pins: i2s4-sleep-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(42) | 0)>, <(MTK_PIN_NO(43) | 0)>,
+				 <(MTK_PIN_NO(45) | 0)>, <(MTK_PIN_NO(44) | 0)>;
+			input-enable;
+			bias-pull-down;
+		};
+	};
+
+	/* function 1: clock and data to the MT6369, two data lines from it */
+	mtkaif_pins: mtkaif-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(164) | 1)>, <(MTK_PIN_NO(166) | 1)>,
+				 <(MTK_PIN_NO(170) | 1)>, <(MTK_PIN_NO(171) | 1)>;
+			input-schmitt-enable;
+			bias-disable;
+		};
+	};
+
+	mtkaif_sleep_pins: mtkaif-sleep-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(164) | 0)>, <(MTK_PIN_NO(166) | 0)>,
+				 <(MTK_PIN_NO(170) | 0)>, <(MTK_PIN_NO(171) | 0)>;
+			input-enable;
+			bias-disable;
+		};
+	};
+};
+
+/ {
+	sound {
+		compatible = "mediatek,mt6878-sound";
+		model = "CMF Phone 1";
+		mediatek,platform = <&afe>;
+		audio-routing = "Loudspeaker", "Speaker DAC Output",
+				"Headphone", "HPOUT",
+				"Earpiece", "RCVOUT",
+				"AIN0", "Microphone",
+				"AIN1", "Headset Microphone";
+
+		dai-link-0 {
+			link-name = "I2SOUT4";
+			dai-format = "i2s";
+			mediatek,clk-provider = "cpu";
+
+			codec {
+				sound-dai = <&speaker_amp>;
+			};
+		};
+
+		dai-link-1 {
+			link-name = "ADDA";
+
+			codec {
+				sound-dai = <&mt6369_codec>;
+			};
+		};
 	};
 };

@@ -1,0 +1,10 @@
+[Unit]
+Description=Address for the mainline Bluetooth driver (%i)
+# started by 60-tetris-bluetooth.rules; the vendor kernel's bridge sets the address itself
+ConditionKernelVersion=>=7
+Wants=dev-disk-by\x2dpartlabel-nvdata.device
+After=dev-disk-by\x2dpartlabel-nvdata.device
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tetris-bt-addr %i

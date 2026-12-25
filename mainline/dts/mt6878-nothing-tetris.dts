@@ -5,14 +5,19 @@
  * What mainline 7.3 can drive on this phone with our ports: pins, the I2C buses, and on
  * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
  * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
- * Not described yet: display, GPU, UFS storage (needs its clocks and PHY), USB, PMIC
- * regulators (MT6363/MT6369), modem, Wi-Fi/BT, audio. The bootloader passes the memory
+ * Also USB, the PMIC regulators (MT6363/MT6369) and the UFS storage.
+ * In the files it includes: GPU, Wi-Fi, Bluetooth, and sound with the PMIC's codec.
+ * Not described yet: display and modem. The bootloader passes the memory
  * size and the reserved memory; the console is the framebuffer the bootloader leaves on
  * (no UART on the phone's connectors).
  */
 /dts-v1/;
 
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/pinctrl/mt65xx.h>
+
 #include "mt6878.dtsi"
+#include "mt6878-thermal.dtsi"
 #include "tetris-mt6375.dtsi"
 #include "tetris-pmic.dtsi"
 #include "tetris-hl5280-audioswitch.dtsi"
@@ -62,8 +67,66 @@
 		 * in the linear map. The boot shim keeps this node instead of the bootloader's.
 		 */
 		splash_mem: framebuffer@fe0d0000 {
-			reg = <0 0xfe0d0000 0 0x1f2f000>;
+			reg = <0 0xfe0d0000 0 0x1f2e000>;
 			no-map;
+		};
+
+		/*
+		 * Shared memory of the GPU's firmware. The bootloader allocates it; the boot
+		 * shim puts the real address here and into the log area behind it.
+		 */
+		gpueb_shared: gpueb@7fe70000 {
+			reg = <0 0x7fe70000 0 0x4000>;
+			no-map;
+		};
+
+		gpueb-log@7fe74000 {
+			reg = <0 0x7fe74000 0 0x17c000>;
+			no-map;
+		};
+
+		/*
+		 * The firmware of the radios with its working memory, as the bootloader reserves
+		 * and fills it (mblock-*-consys_emi_reserved)
+		 */
+		consys_mem: consys@85e00000 {
+			reg = <0 0x85e00000 0 0xd00000>;
+			no-map;
+		};
+
+		/*
+		 * The memory the Wi-Fi core may access, as the bootloader reserves and opens it
+		 * (mblock-*-wifi-reserve-memory_dma), but mapped: bounce buffers need that.
+		 */
+		wifi_dma_mem: wifi-dma@86b00000 {
+			compatible = "restricted-dma-pool";
+			reg = <0 0x86b00000 0 0x1400000>;
+		};
+
+		/*
+		 * Copy of the chip's efuse data. Reading the efuses themselves hangs the bus
+		 * (firmware only), the bootloader hands the data over in its own device tree;
+		 * the boot shim puts it into the last page of the framebuffer's reservation,
+		 * which lies behind the three buffers.
+		 */
+		efuse_mem: nvram@ffffe000 {
+			compatible = "nvmem-rmem";
+			reg = <0 0xffffe000 0 0x1000>;
+			no-map;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				lvts_calib1: calib@1ac {
+					reg = <0x1ac 0x30>;
+				};
+
+				lvts_calib2: calib@140 {
+					reg = <0x140 0x14>;
+				};
+			};
 		};
 	};
 
@@ -82,10 +145,53 @@
 		regulator-always-on;
 	};
 
+	/* volume down is a GPIO, power and volume up are on the PMIC (tetris-pmic.dtsi) */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&gpio_keys_pins>;
+
+		key-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&pio 54 GPIO_ACTIVE_LOW>;
+			debounce-interval = <30>;
+			wakeup-source;
+		};
+	};
+
 	/* the bootloader overwrites the size (8 GiB on this phone) */
 	memory@40000000 {
 		device_type = "memory";
 		reg = <0 0x40000000 0 0x40000000>;
+	};
+};
+
+&gpu {
+	status = "okay";
+};
+
+&gpueb_mbox {
+	status = "okay";
+};
+
+&gpufreq {
+	status = "okay";
+};
+
+&lvts {
+	nvmem-cells = <&lvts_calib1>, <&lvts_calib2>;
+	nvmem-cell-names = "calib-1", "calib-2";
+	status = "okay";
+};
+
+&pio {
+	gpio_keys_pins: gpio-keys-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(54) | 0)>;	/* GPIO */
+			input-enable;
+			bias-pull-up;
+		};
 	};
 };
 
@@ -117,6 +223,15 @@
 	status = "okay";
 };
 
+/*
+ * UFS storage. The vendor also names VUFS12 as VCCQ, but switches it off (off on the running
+ * vendor system: the device takes its I/O supply from the always-on VUFS18).
+ */
+&ufshci {
+	vcc-supply = <&mt6363_vemc>;
+	status = "okay";
+};
+
 /* haptic driver */
 &i2c0 {
 	status = "okay";
@@ -140,4 +255,41 @@
 &i2c6 {
 	status = "okay";
 	clock-frequency = <400000>;
+};
+
+&consys {
+	pinctrl-names = "default";
+	pinctrl-0 = <&consys_pins>;
+	vrfio18-supply = <&mt6363_vrfio18>;
+	vcn33-1-supply = <&mt6369_vcn33_1>;
+	vcn33-2-supply = <&mt6369_vcn33_2>;
+	status = "okay";
+};
+
+&consys_bt {
+	memory-region = <&consys_mem>;
+};
+
+&consys_wifi {
+	memory-region = <&wifi_dma_mem>;
+};
+
+&pio {
+	/* lines between the SoC and the radio chip MT6631; function 1 is CONN_* on all of them */
+	consys_pins: consys-pins {
+		pins-lines {
+			pinmux = <(MTK_PIN_NO(172) | 1)>, <(MTK_PIN_NO(174) | 1)>,
+				 <(MTK_PIN_NO(176) | 1)>, <(MTK_PIN_NO(177) | 1)>,
+				 <(MTK_PIN_NO(178) | 1)>, <(MTK_PIN_NO(179) | 1)>,
+				 <(MTK_PIN_NO(180) | 1)>;
+			drive-strength = <4>;
+		};
+
+		/* data of the top part and of Bluetooth */
+		pins-data {
+			pinmux = <(MTK_PIN_NO(173) | 1)>, <(MTK_PIN_NO(175) | 1)>;
+			drive-strength = <4>;
+			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
+		};
+	};
 };

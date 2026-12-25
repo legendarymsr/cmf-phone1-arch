@@ -190,7 +190,7 @@ sudo SIZE=12G scripts/build-rootfs.sh           # different upper size of the im
 | Group | Packages |
 |---|---|
 | Interface | `phosh`, `phoc`, `squeekboard`, `phosh-mobile-settings`, `gnome-console`, `gnome-control-center`, `gnome-text-editor`, `nautilus`, fonts, `zenity` |
-| System | `networkmanager`, `modemmanager`, `chatty`, `gnome-calls`, `gnome-maps`, `wpa_supplicant`, `feedbackd`, `gnome-keyring`, `bluez` |
+| System | `networkmanager`, `modemmanager`, `chatty`, `gnome-calls`, `gnome-maps`, `wpa_supplicant`, `wireless-regdb`, `feedbackd`, `gnome-keyring`, `bluez` |
 | Tools | `openssh`, `sudo`, `vim`, `htop`, `base-devel`, `git`, `meson` |
 | Container | `lxc` |
 | Server (profile `server`/`desktop`) | `docker`, `docker-compose`, `docker-buildx`, `avahi`, `nss-mdns`, `zram-generator` |

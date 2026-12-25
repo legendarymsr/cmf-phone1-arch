@@ -1,0 +1,31 @@
+#!/bin/sh
+# Runs as tetris73-guard.service in Arch under the test kernel (boot73/init, tetris73.root=1):
+# until /tmp/done exists, at most 4 min (or tetris73.hold=<seconds>), then saves the logs into the reserved RAM area and
+# reboots into fastboot. The root is an overlay in RAM, so there is nothing to shut down.
+D=/usr/local/lib/tetris73
+hold=$(sed -n 's/.*tetris73\.hold=\([0-9]*\).*/\1/p' /proc/cmdline)
+i=0
+while [ ! -e /tmp/done ] && [ $i -lt "${hold:-240}" ]; do sleep 1; i=$((i + 1)); done
+{
+    echo "== systemd: $(systemctl is-system-running), $(systemd-analyze time 2>&1 | head -1)"
+    systemctl --failed --no-legend --plain
+    systemctl list-jobs --no-legend
+    echo "== mounts"; findmnt -rno TARGET,SOURCE,FSTYPE,OPTIONS / /lower 2>&1
+    echo "== network"; ip -br addr
+    echo "== journal"; journalctl -b --no-pager -o short-monotonic 2>&1
+} > /tmp/log73 2>&1
+tail -c 1048000 /tmp/log73 > /tmp/log73.t
+n=$(wc -c < /tmp/log73.t)
+{ printf 'TETRISLOG %08d\n' "$n"; cat /tmp/log73.t; } > /tmp/out73
+for i in 0 1 2; do
+    "$D/memwrite" "$(printf '0x%x' $((0x9f3ff000 + i * 0x100000)))" /tmp/out73
+done
+# as at the end of the init: USB down, NONRST_REG clear, then fastboot
+echo "" > /sys/kernel/config/usb_gadget/g1/UDC
+echo 11201000.usb > /sys/bus/platform/drivers/mtu3/unbind
+"$D/mmio" 0x1c00a020 0
+sync
+# a driver that hangs can block the reboot for good: stop feeding the watchdogs (killed, they stay
+# armed), so that they reset the phone then
+pkill -9 -x watchdog
+"$D/reboot-mode" bootloader

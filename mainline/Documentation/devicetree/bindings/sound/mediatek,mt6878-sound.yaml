@@ -1,0 +1,93 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/sound/mediatek,mt6878-sound.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Sound card of phones with the MediaTek MT6878
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+allOf:
+  - $ref: sound-card-common.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6878-sound
+
+  mediatek,platform:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: The audio front end of the SoC.
+
+patternProperties:
+  "^dai-link-[0-9]+$":
+    type: object
+    additionalProperties: false
+    description: What is connected to a port of the audio front end.
+
+    properties:
+      link-name:
+        description:
+          The port, an I2S output or the connection to the codec of the PMIC
+          (ADDA).
+        enum:
+          - I2SOUT4
+          - ADDA
+
+      codec:
+        type: object
+        additionalProperties: false
+        properties:
+          sound-dai:
+            maxItems: 1
+        required:
+          - sound-dai
+
+      dai-format:
+        const: i2s
+
+      mediatek,clk-provider:
+        $ref: /schemas/types.yaml#/definitions/string
+        description: The side that provides the bit and frame clock.
+        const: cpu
+
+    required:
+      - link-name
+      - codec
+
+required:
+  - compatible
+  - mediatek,platform
+  - audio-routing
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    sound {
+        compatible = "mediatek,mt6878-sound";
+        model = "Phone";
+        mediatek,platform = <&afe>;
+        audio-routing = "Loudspeaker", "Speaker DAC Output",
+                        "Headphone", "HPOUT",
+                        "AIN0", "Microphone";
+
+        dai-link-0 {
+            link-name = "I2SOUT4";
+            dai-format = "i2s";
+            mediatek,clk-provider = "cpu";
+
+            codec {
+                sound-dai = <&speaker_amp>;
+            };
+        };
+
+        dai-link-1 {
+            link-name = "ADDA";
+
+            codec {
+                sound-dai = <&mt6369_codec>;
+            };
+        };
+    };

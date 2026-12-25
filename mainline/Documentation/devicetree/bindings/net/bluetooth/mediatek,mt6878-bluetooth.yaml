@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/net/bluetooth/mediatek,mt6878-bluetooth.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 Bluetooth core
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+description:
+  The Bluetooth core of the MT6878, a child of its radio subsystem
+  (mediatek,mt6878-consys). It exchanges HCI packets with the host through
+  rings in the memory of its firmware.
+
+allOf:
+  - $ref: bluetooth-controller.yaml#
+
+properties:
+  compatible:
+    const: mediatek,mt6878-bluetooth
+
+  reg:
+    items:
+      - description: doorbell registers
+      - description: registers for voice
+      - description: memory for voice
+
+  interrupts:
+    items:
+      - description: HCI packets
+      - description: voice
+
+  resets:
+    maxItems: 1
+
+  memory-region:
+    maxItems: 1
+    description: the memory the bootloader loaded the firmware of the radios into
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - resets
+  - memory-region
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/interrupt-controller/irq.h>
+    #include <dt-bindings/reset/mediatek,mt6878-consys.h>
+
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        bluetooth@1803f000 {
+            compatible = "mediatek,mt6878-bluetooth";
+            reg = <0 0x1803f000 0 0x100>, <0 0x18830000 0 0x2000>,
+                  <0 0x18840000 0 0x20000>;
+            interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH>,
+                         <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH>;
+            resets = <&consys MT6878_CONSYS_RST_BT>;
+            memory-region = <&consys_mem>;
+        };
+    };

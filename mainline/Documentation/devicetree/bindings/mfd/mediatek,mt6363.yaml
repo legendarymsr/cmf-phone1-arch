@@ -40,6 +40,40 @@ properties:
   "#size-cells":
     const: 0
 
+  keys:
+    type: object
+    $ref: /schemas/input/mediatek,pmic-keys.yaml
+    unevaluatedProperties: false
+    description: The PMIC's power and home key inputs.
+
+  codec:
+    type: object
+    additionalProperties: false
+    description: The audio codec of the MT6369.
+    properties:
+      compatible:
+        const: mediatek,mt6369-codec
+
+      clocks:
+        items:
+          - description: 26 MHz clock of the analog half
+
+      clock-names:
+        items:
+          - const: dcxo
+
+      vaud28-supply: true
+
+      "#sound-dai-cells":
+        const: 0
+
+    required:
+      - compatible
+      - clocks
+      - clock-names
+      - vaud28-supply
+      - "#sound-dai-cells"
+
 patternProperties:
   "^regulators(@[0-9a-f]+)?$":
     type: object
@@ -75,12 +109,24 @@ examples:
             interrupt-controller;
             #interrupt-cells = <3>;
 
+            codec {
+                compatible = "mediatek,mt6369-codec";
+                clocks = <&mt6685_clk 0>;
+                clock-names = "dcxo";
+                vaud28-supply = <&mt6369_vaud28>;
+                #sound-dai-cells = <0>;
+            };
+
             regulators {
                 compatible = "mediatek,mt6369-regulator";
 
                 vtp {
                     regulator-min-microvolt = <3000000>;
                     regulator-max-microvolt = <3000000>;
+                };
+
+                mt6369_vaud28: vaud28 {
+                    regulator-name = "vaud28";
                 };
             };
         };

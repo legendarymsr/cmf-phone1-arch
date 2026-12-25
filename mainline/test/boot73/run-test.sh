@@ -13,6 +13,9 @@ R=$(realpath "$(dirname "$0")/../../..")
 N=${1:?usage: run-test.sh <n>}
 SSH=$R/scripts/phone-ssh.sh
 OUT=$R/out
+# the phone's network needs cdc_ncm on the PC; after a kernel update without a reboot its file is gone
+grep -q '^cdc_ncm ' /proc/modules || modinfo cdc_ncm >/dev/null 2>&1 ||
+    { echo "no cdc_ncm module for the PC's running kernel $(uname -r): reboot the PC" >&2; exit 1; }
 memlog() { # memlog <shell command using /sys/kernel/debug/memlog>
     timeout 60 "$SSH" "echo alarm | sudo -S -p '' sh -c 'mount -t debugfs none /sys/kernel/debug 2>/dev/null; insmod /home/alarm/build/memlog.ko size=0x400000 && { $1; }; rmmod memlog'"
 }

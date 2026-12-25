@@ -1,0 +1,87 @@
+#!/bin/sh
+# Wi-Fi hotspot through NetworkManager, which also shares the phone's connection.
+#   tetris-hotspot on [name [password]]   (8 to 63 characters; kept for the next time)
+#   tetris-hotspot off | status
+# If the phone is in a Wi-Fi network, it stays there and the hotspot runs beside it on the
+# same channel, on a second interface (ap0). Otherwise the hotspot takes wlan0.
+set -eu
+CON=tetris-hotspot
+STA=wlan0
+AP=ap0
+
+die() { echo "tetris-hotspot: $*" >&2; exit 1; }
+[ "$(id -u)" = 0 ] || exec sudo "$0" "$@"
+
+prop() { nmcli -s -g "$1" con show "$CON" 2>/dev/null || true; }
+
+remove_ap() { [ ! -d "/sys/class/net/$AP" ] || iw dev "$AP" del; }
+
+on() {
+    name=${1:-$(prop 802-11-wireless.ssid)}
+    pass=${2:-$(prop 802-11-wireless-security.psk)}
+    [ -n "$name" ] || name=$(uname -n)
+    # letters and digits that are not mistaken for each other
+    [ -n "$pass" ] || pass=$(LC_ALL=C tr -dc 'a-hjkmnp-z2-9' < /dev/urandom | head -c 12)
+    [ "${#pass}" -ge 8 ] && [ "${#pass}" -le 63 ] || die "the password needs 8 to 63 characters"
+    command -v dnsmasq >/dev/null || die "dnsmasq is not installed"
+
+    nmcli -t con down "$CON" >/dev/null 2>&1 || true
+    remove_ap
+    dev=$STA band=bg chan=
+    freq=$(iw dev "$STA" link 2>/dev/null | sed -n 's/^[[:space:]]*freq: \([0-9]*\).*/\1/p')
+    if [ -n "$freq" ] && iw dev "$STA" interface add "$AP" type __ap 2>/dev/null; then
+        dev=$AP
+        chan=$(iw dev "$STA" info | sed -n 's/.*channel \([0-9]*\) .*/\1/p')
+        [ "$freq" -lt 5000 ] || band=a
+        # NetworkManager takes a moment to find it
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            nmcli -t -f DEVICE,STATE dev | grep -q "^$AP:disconnected" && break
+            sleep 0.5
+        done
+    fi
+
+    nmcli -t con show "$CON" >/dev/null 2>&1 ||
+        nmcli -t con add type wifi con-name "$CON" ifname "$dev" ssid "$name" autoconnect no >/dev/null
+    # the password goes through a pipe, not through the list of processes
+    printf '%s\n' \
+        "set connection.interface-name $dev" \
+        "set 802-11-wireless.ssid $name" \
+        "set 802-11-wireless.mode ap" \
+        "remove 802-11-wireless.channel" \
+        "set 802-11-wireless.band $band" \
+        ${chan:+"set 802-11-wireless.channel $chan"} \
+        "set 802-11-wireless-security.key-mgmt wpa-psk" \
+        "set 802-11-wireless-security.proto rsn" \
+        "set 802-11-wireless-security.pairwise ccmp" \
+        "set 802-11-wireless-security.group ccmp" \
+        "set 802-11-wireless-security.psk $pass" \
+        "set ipv4.method shared" \
+        "set ipv6.method disabled" \
+        "save persistent" "quit" | nmcli con edit "$CON" >/dev/null 2>&1
+    if ! nmcli -w 30 con up "$CON" >/dev/null; then
+        remove_ap
+        die "the hotspot does not start (journalctl -u NetworkManager)"
+    fi
+    status
+}
+
+off() {
+    nmcli -t con down "$CON" >/dev/null 2>&1 || true
+    remove_ap
+}
+
+status() {
+    dev=$(nmcli -g GENERAL.DEVICES con show "$CON" 2>/dev/null || true)
+    [ -n "$dev" ] || { echo "off"; return; }
+    echo "on ($dev, channel $(iw dev "$dev" info | sed -n 's/.*channel \([0-9]*\) .*/\1/p'))"
+    echo "name:     $(prop 802-11-wireless.ssid)"
+    echo "password: $(prop 802-11-wireless-security.psk)"
+    echo "devices:  $(iw dev "$dev" station dump | grep -c '^Station' || true)"
+}
+
+case ${1:-status} in
+on) shift; on "$@" ;;
+off) off ;;
+status) status ;;
+*) die "usage: tetris-hotspot on [name [password]] | off | status" ;;
+esac

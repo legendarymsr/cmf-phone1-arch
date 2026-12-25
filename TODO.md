@@ -1,6 +1,6 @@
 # Open work
 
-Handoff list for the next session (state of 2026-12-11). The README's roadmap tables say *what*
+Handoff list for the next session (state of 2026-12-23). The README's roadmap tables say *what*
 works; this file says *what to do next* and where to start. Keep it current: strike what is done,
 add what you find.
 
@@ -51,7 +51,7 @@ from the vendor charger and gauge (charging and battery level would stop).
   `mainline/drivers/power/supply/mt6375-gauge.c` (checked read-only on the phone through
   i2c-dev: ids, RT2 bank, IRQ masks, every charger field decodes to the vendor driver's values)
 - HL5280 audio switch = mainline `fsa4480` (`mainline/dts/tetris-hl5280-audioswitch.dtsi`)
-- AW88261 speaker amp = mainline `aw88261` with the vendor `aw882xx_acf.bin`
+- (in use since 24 Dec, see "Sound" below) AW88261 speaker amp = mainline `aw88261` with the vendor `aw882xx_acf.bin`
   (`mainline/dts/tetris-aw88261-speaker.dtsi`, checker `mainline/tests/check_aw88261_acf.py`)
 
 ### Done on the vendor kernel, built for 7.3
@@ -183,17 +183,205 @@ by `initramfs/init` right before the vendor module it replaces.
      Run 87: all 52 regulators (35 MT6363, 17 MT6369) read; the MT6369 matches the vendor's
      (`out/regulators-vendor.txt`) except the ones the vendor turns on at runtime (vfp,
      vcn33-1); the MT6363 LDOs read with their calibration offset (vio18 1.82 V for 1.8 V),
-     the bucks differ by DVFS. Open: **VEMC reads 1.2 V, the vendor says 3.0 V** (check the
-     mainline VEMC voltage selection before UFS uses it); no PMIC interrupts yet (the
-     MT6878's RCS interrupt through the SPMI controller is not wired, so OC protection is
-     off); only VTP has constraints, the rest stays as the bootloader left it.
-  4. UFS with its PHY and clocks (storage for the rootfs); supplies VEMC, VUFS12, VUFS18.
-  5. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
+     the bucks differ by DVFS. VEMC read 1.2 V instead of 3.0 V: two
+     **bugs in mainline's mt6363-regulator** (the hardware strap was applied to the calibration
+     register, the range lookup compared the wrong way round; a set would have written wrong
+     bits), fixed in `mainline/drivers/regulator/mt6363-regulator.c` (run 88: 3.05 V with the
+     calibration), to send upstream. PMIC interrupts work since run 93 (RCS
+     line, EINT 212, through the SPMI controller; mainline's handler looked at the wrong bits
+     (`bit / 7`) and never acknowledged slaves without a driver, to send upstream). Open: only VTP has
+     constraints, the rest stays as the bootloader left it.
+  4. ~~UFS~~ **reads since 23 Dec (run 88)**: mainline's `ufs-mediatek` with the vendor's clocks,
+     resets from `ufscfg_pdn`; M-PHY and power domain are run by the firmware (no `phys`, as
+     the vendor's PHY driver does nothing here). 83 partitions, the hash of `boot_a` equals
+     the vendor system's, 512 MiB at 1.0 GB/s. Supplies: VEMC and VUFS18 always on without
+     voltage limits; VUFS12 is on from the bootloader, the vendor turns it off. Not tested:
+     **writes**, runtime suspend over a long time. Binding: `mediatek,ufs.yaml` wants `phys` and
+     one clock for this fallback compatible.
+     **Arch Linux boots on 7.3 (run 90)**: `ROOTFS=1` for build-boot73.sh starts systemd from
+     userdata, which is only read (read-only block devices, ext4 `noload`), with an overlay in
+     RAM; the vendor services are masked. systemd reaches `running`, SSH at 172.16.42.1,
+     touch, haptics, charger and gauge present, console on the display. `boot73/guard` saves
+     the journal and returns to fastboot after 4 min (earlier: `touch /tmp/done`);
+     Run 91: the **Nothing shell runs on 7.3** (lock screen; software rendering on simpledrm),
+     zram swap works. Run 92: **touch works** (over 1000 interrupts from real use), the owner
+     unlocked the shell with the on-screen keyboard and an app (chatty) ran.
+     LK's text ("Orange State ...") stayed on top of the shell: it is on a layer of its own
+     (OVL0_2L layer 1, buffer 0xfeac6000), which the boot shim now switches off and clears (run
+     92: gone, confirmed by the owner). `HOLD=<s>` makes the Arch run longer.
+     `boot73/live-probe.sh <n>` collects state and screenshots meanwhile. Not there yet:
+     nftables (module not in the test set). `FAST=1` builds only the modules in
+     `boot73/modules.txt`.
+  5. ~~CPU clocks, temperatures, keys~~ **work since 23 Dec (run 93)**:
+     - CPU clocks: mainline's `mediatek-cpufreq-hw`, only device tree nodes; a fixed loop takes
+       7.8 s at 450 MHz and 1.9 s at 2.0 GHz (little), 1.8 s at 400 MHz and 0.29 s at 2.5 GHz
+       (big).
+     - Temperatures: `mt6878-lvts.c` only reads, the firmware runs the sensors. The formula
+       was compared with the vendor driver on 6.1 (within 0.9 degrees, read seconds apart).
+       The calibration comes from the bootloader's device tree through the boot shim: reading
+       the efuses at 0x11f10000 **hangs the bus**. Not tested: throttling at 90 degrees and
+       the shutdown at 115 degrees; the GPU sensor is left out (needs the GPU's power).
+     - Keys: volume down is a GPIO, power and volume up come from the MT6363. Not tested:
+       long press (the reset stays as the bootloader set it), wakeup from suspend.
+     These drivers are built for 7.3 only (6.1 has the vendor's).
+  6. ~~GPU~~ **renders since 23 Dec (runs 94, 95)**: mainline's `panthor` on the Mali-G615 with
+     linux-firmware's `arch11.8`. Its power controller GPUEB speaks nearly the MT8196's
+     protocol: MT6878 variants in `mtk-gpueb-mailbox.c` and `mtk-mfg-pmdomain.c` (other
+     offsets in the status memory, one supply, the GPUEB is always on). Run 95: the Nothing
+     shell renders on the GPU and is copied to simpledrm, the clock scales from 265 to
+     1047 MHz. **Needs Mesa 26.3**: 26.2.6, which is installed on the phone, does not know the
+     G615; 26.3.3 is in the Arch Linux ARM repository (tested in the RAM overlay only).
+     `tetris-nothing-session` picks the GPU if Mesa supports it (started the session in run 96).
+     Run 95 ended in a garbled screen after a SuperTuxKart race. Two fixes: the mailbox driver
+     freed its channel only after handing over the reply, so a command sent at once got stuck
+     (-ETIMEDOUT, then -EPROTO in the log); and simpledrm copied frames the GPU had drawn
+     without syncing the CPU's caches (found by reading the code, the garbage itself was not
+     captured). Run 96 with both: a visible race of over a minute, the panel memory equal to
+     the compositor's picture before and after it, 150 confirmed GPU power cycles, no driver
+     error. Both are upstream candidates.
+     Open: SuperTuxKart dies with SIGSEGV when it is terminated (both times; cause unknown).
+     Not tested: Vulkan (panvk, needs a newer libdisplay-info), load over several minutes, GPU
+     temperature (sensor 23 is left out).
+  7. ~~Wi-Fi~~ **works as a station and as a hotspot since 24 Dec (runs 100-106)**: mainline's `mt7921` with a
+     platform part (`mt7921/soc.c`, `soc_mcu.c`, `soc_nvram.c`) on top of
+     `drivers/soc/mediatek/mt6878-consys.c`, which switches the radio subsystem on while a core
+     is in use and offers a reset line per core (Bluetooth uses one as well). Both have bindings.
+     The firmware knows only the older "CE" commands, so the driver translates; it shares out
+     the channel time and negotiates the aggregation itself, and cannot switch the RX header
+     translation per station. Before the start the boot ROM calibrates the radio with the
+     factory's data (0.9 s); `tetris-wlan-nvram` fetches them from `nvdata` on the first start.
+     Tested: 2.4 GHz with WPA2 through NetworkManager, 1 GB download at 5.3 MB/s (vendor
+     system at the same place: 3.5 MB/s in one short test), 1000 pings beside and after it without
+     a loss, the phone's own MAC address. Restart after a firmware crash (processor held in
+     reset): noticed when the next scan does not end (20 s) or a command gets no answer, then it
+     reconnects. Unloading in the middle of that. Suspend with `pm_test` "devices" and
+     "platform" (all devices, power domain off, no real sleep): connected again about 2 s after the
+     resume. The service was run by hand on a system without the file.
+     5 GHz: networks are found, fewer in the first scan after a start; with
+     `wireless-regdb` and a country set the first scan finds some as well (now in the package list).
+     Not tested: a connection on 5 GHz (no such network at hand), WPA3, open networks, real
+     sleep, the service at a normal boot.
+     Hotspot: tested with one client on 2.4 GHz (20 MHz, 802.11n, WPA2, wpa_supplicant in AP
+     mode): joined twice at the first try with the final driver, address by DHCP, 100 MB download
+     at 3.7 MB/s, 20 of 20 pings beside it. The firmware drops frames for a station it is still
+     setting up, so the driver waits for its answer before the association is confirmed.
+     Through NetworkManager since run 112: `tetris-hotspot on|off|status` (rootfs, needs
+     `dnsmasq`, now in the package list). In a Wi-Fi network the phone stays connected and the
+     hotspot runs beside it on the same channel (second interface `ap0`), else it takes `wlan0`.
+     Sharing the connection (DHCP, DNS, NAT with nftables) was tested with a simulated client (a
+     network namespace on the phone), switching on and off ten times, and four forced firmware
+     restarts with both running: the network was back after 12 s, the hotspot was up again for
+     NetworkManager (whether it is on the air then was not checked).
+     Not tested: a real device on the hotspot of `tetris-hotspot`, several clients, 5 GHz,
+     power saving clients over a longer time. No 802.11ax there.
+     Next: `runtime-pm` together with `deep-sleep` (debugfs) lost all pings in one of three tries
+     and once a command, so both stay off;
+     the regulatory power limits (`SET_RATE_TX_POWER` is dropped, the limits in the calibration
+     data apply).
+     In run 106 the phone was reset around a suspend test that also
+     re-armed the hardware watchdog by hand; five suspends in a row without that (three of them
+     "platform", one after a crash of the firmware) were clean, with the gauge's I2C warning gone.
+     Upstream candidate: `pinctrl-mt6878` lacks `drive_set`/`drive_get`, so it refuses
+     `drive-strength`.
+     Upstream candidate: the error code of a missing firmware file ends up as capability bits
+     (`mt792x_core.c`).
+  8. ~~Bluetooth~~ **works since 24 Dec (runs 107-111)**: own driver `drivers/bluetooth/btmt6878.c`,
+     a child of the radio subsystem (`mt6878-consys.c` has the core's power sequence and its reset
+     line). The bootloader has loaded the firmware; HCI packets go through two rings in its memory
+     (the vendor's "BEIF"). The core is off while the HCI device is closed; the first start
+     calibrates the radio (0.6 s, 0.9 s in all). `tetris-bt-addr@hci0` (udev rule) hands over
+     the address from `nvdata`, without it BlueZ does not use the controller.
+     Tested: scans (9 to 11 devices, 7 with Wi-Fi connected), no lost ping on Wi-Fi during a scan,
+     LE connection to a PC with intact data (only 9 packets: the PC then asked for a pairing and closed it),
+     dozens of times off and on, restart after a provoked firmware crash,
+     suspend with `pm_test` "devices", unloading while it is on, the address service after
+     loading the driver twice.
+     With a PC as the other side (runs 110, 111): pairing (without a code), data over classic
+     Bluetooth at 131 kB/s out and 148 kB/s in without a wrong byte, music (A2DP) to the PC, a
+     test tone without a gap. Voice (HFP with mSBC) in both directions without a gap; switching
+     off, a firmware crash and unloading in the middle of it, voice works again after each.
+     Voice does not go through HCI in this chip but through a memory of its own; the driver makes
+     HCI packets of it, so PipeWire needs nothing special. The memory holds the coded data,
+     therefore the older CVSD (headsets without mSBC) stays silent: it would need a coder.
+     Not tested: real headphones, keyboards and mice, pairing with a code, real calls (no modem), the
+     phone's own microphone and speaker during Bluetooth voice, real sleep,
+     the address service at a normal boot.
+     Findings: the firmware claims support for synchronization trains and the newer codec commands but refuses them
+     (the driver hides both); it reports its state as data for a connection that does not exist
+     (0x2efd, passed on as a diagnostic packet); it often switches off before it answers the command for that; with
+     "no preference" as transmit power, which 7.3 asks for, it advertises with only -22 dBm. The
+     vendor kernel gets the same values for the same commands. A PC did not see
+     the phone's LE advertising in short tests, under either kernel; cause open.
+     Next: the core's sleep mode (it stays awake while Bluetooth is on), keeping the
+     calibration over a restart, the modem's coexistence signal once there is a modem.
+  9. ~~Sound~~ **works since 24 Dec (runs 113-116)**: audio front end and card
+     (`mainline/sound/soc/mediatek/mt6878/`), codec of the MT6369 (`sound/soc/codecs/mt6369.c`),
+     its 26 MHz clock from the MT6685 (`clk-mt6685.c`), UCM profile `conf.d/mt6878`.
+     Tested: speaker, earpiece and microphone, alone, together and while switching; S16/S24/S32,
+     periods from 48 to 4800 frames; with the power domain off in between; the profiles in PipeWire;
+     loading and unloading. With a 1 kHz tone the microphone hears speaker and earpiece (only
+     levels were measured, nothing recorded); the earpiece's level is within 1 dB of the vendor
+     kernel's and its registers are the same. The calibration of the data lines from the PMIC gives
+     the same phases every time (3 and 4, vendor 3 and 3).
+     Not tested: headphones and headset microphone (the output switches on, nothing was plugged in),
+     listening by ear, sleep.
+     Findings: ASoC switches the pins of a component itself when streams open and close; doing it
+     in runtime PM as well corrupts the pin controller's records (crash in run 115).
+     The first result of the calibration may still belong to the phase before.
+     Next: jack detection (accdet of the MT6369), then the headset buttons; gain for the two channels of the
+     headphones and DC trim, which the vendor does; the vendor raises the MT6363's VS1 during
+     capture, we do not.
+  10. ~~Real-time clock~~ **works since 24 Dec (run 117)**: `drivers/rtc/rtc-mt6685.c`, a child of the
+     MT6685 clock chip like its clock buffers (`drivers/mfd/mt6685.c`). It counts in UTC from 1968,
+     like in the vendor's systems, so both see the same time.
+     Tested: the kernel sets its time from it at boot; the alarm interrupt, set and cancelled, waking the phone;
+     setting the time, over the end of a year and a leap day.
+  11. ~~Sleep (s2idle)~~ **works on 7.3 since 24 Dec (runs 118-120)**, woken by the alarm. Before
+     that, suspend had only been tested with `pm_test`. Three bugs were in the way:
+     - mtu3 refused with -16 while the gadget was connected: the controller does not go to sleep
+       with the VBUS we force; the driver takes it back for the time (`mtu3_force_vbus`).
+     - genpd switches the GPU's power domain on in the noirq phase of resume, where the interrupt
+       of the GPUEB mailbox was still off: the request timed out after 0.5 s, and a clock was
+       released once too often per sleep, until `clk26m` hit zero after about nine. The mailbox
+       interrupt is now `IRQF_NO_SUSPEND` (upstream candidate, `mtk-gpueb-mailbox.c`).
+     - Bluetooth restarts after a sleep. When the next sleep came within that second, it lost its
+       power in the middle and stayed off; switched on by hand, it found no LE devices until the
+       driver was loaded again (seen once). Its suspend now waits for the restart.
+     Tested in 43 sleeps in one boot, most of 3 to 10 s, one of 100 s, some without a pause, none
+     failed: Wi-Fi is connected again after 1 to 2 s, then without a lost ping; playback, microphone
+     and rendering on the GPU go on; Bluetooth restarts and finds devices (connections are lost,
+     its core has no sleep mode yet); USB comes back.
+     Charger and Type-C controller wake the phone as well, meant for plugging and unplugging. With a
+     full battery on the PC's hub they do so by themselves: the input dips and "power ready"
+     toggles (see run 112). For the 100 s they were not allowed to wake it.
+     Not tested: the power key as wake source, a sleep without the cable, hours of sleep,
+     the current while asleep.
+  12. ~~CPU idle states~~ **CPU off, cluster off and MCUSYS off work since 24 Dec (runs 121, 122)**:
+     the vendor's PSCI parameters in `mt6878.dtsi`, and the system timer that wakes CPUs whose own
+     timer stops. When idle the CPUs are off for about 90 % of the time, and also in s2idle.
+     Tested with each step: over 10 sleeps, Wi-Fi, playback and microphone; with MCUSYS off also Bluetooth
+     (scan after each sleep). The firmware counts the times MCUSYS was off at 0x11b1f4.
+     Gain in idle with the display on: CPU and cluster off about 18 of 390 mW, close to the noise
+     (charger input minus battery); MCUSYS off nothing measurable.
+     The firmware refuses these states for the first 30 s or so after the start (hundreds of thousands
+     of refusals, then almost none). The vendor kernel shows the same, so it is not our set-up.
+     Not tested: MCUSYS off with the display off and without USB. On the vendor kernel the phone
+     resets then (see `tetris-cpuidle`).
+     The two deepest states (`system-vcore` 0x020100ff, `s2idle` 0x020180ff) can be entered too (run
+     123, only a few minutes and 4 sleeps, no Wi-Fi or sound), but are **not in the device tree**: they
+     save nothing yet and the vendor kernel's reset is unexplained. The SPM's counters show that the
+     26 MHz clock and VCORE were off for 0 % of the sleep. Still requesting them (`SPM_REQ_STA_*`,
+     0x1c001860 and on; read while awake, so part of it may be gone in sleep):
+     - the display: LK's picture is scanned out all the time, as there is no display driver;
+     - the modem, although it was never started (all `MD_*` requests);
+     - peripheral clocks (`PERISYS`, `CG_CHECK`), SSPM and MCUPM.
+     So real savings in sleep need a driver that can switch the display off, first of all.
+  13. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
 - **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
   plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
-- Blocked (need blobs or a whole subsystem): GPU, display path, modem, Wi-Fi/BT, GNSS, camera,
+- Blocked (need blobs or a whole subsystem): display path, modem, GNSS, camera,
   sensors hub, fingerprint TEE.
 - Chips in the vendor DT that are **not fitted** on this phone (no nodes needed): rt5133, both
   rt6160, rt4831, rt5512, upm6720.
@@ -217,7 +405,10 @@ by `initramfs/init` right before the vendor module it replaces.
   from 1 Nov, kernel build #1). Watch whether it happens again.
 - **Charger asleep on a PC port at end of charge** (vendor kernel): power ready 0, IBUS 0, the
   battery carries the load (-30 to -70 mA). Seen with the vendor driver; unclear whether it is
-  intended. Check with a wall charger.
+  intended. Check with a wall charger. Run 112 (7.3) explains it: behind the PC's hub and cable the
+  input sags by about 1.8 mV per mA, down to the charger's limit of 4.4 V at 275 mA; with the
+  battery at 4.33 V too little is left and the charger stops for a moment. A higher limit (4.5
+  to 4.7 V) was tried and only takes less current, so it stays at the vendor's 4.4 V.
 - Android `charger` service in the Halium container restarts every 5 s ("cannot set
   capabilities for charger"): harmless, but noise and wakeups; could be disabled in the container.
 - **Nothing shell on the phone is old**: the installed nothing-de 0.1.0 is from 14 Nov (Nothing_Wayland

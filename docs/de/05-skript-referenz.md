@@ -191,7 +191,7 @@ sudo SIZE=12G scripts/build-rootfs.sh           # andere Obergröße des Abbilds
 | Gruppe | Pakete |
 |---|---|
 | Oberfläche | `phosh`, `phoc`, `squeekboard`, `phosh-mobile-settings`, `gnome-console`, `gnome-control-center`, `gnome-text-editor`, `nautilus`, Schriften, `zenity` |
-| System | `networkmanager`, `modemmanager`, `chatty`, `gnome-calls`, `gnome-maps`, `wpa_supplicant`, `feedbackd`, `gnome-keyring`, `bluez` |
+| System | `networkmanager`, `modemmanager`, `chatty`, `gnome-calls`, `gnome-maps`, `wpa_supplicant`, `wireless-regdb`, `feedbackd`, `gnome-keyring`, `bluez` |
 | Werkzeuge | `openssh`, `sudo`, `vim`, `htop`, `base-devel`, `git`, `meson` |
 | Container | `lxc` |
 | Server (Profil `server`/`desktop`) | `docker`, `docker-compose`, `docker-buildx`, `avahi`, `nss-mdns`, `zram-generator` |

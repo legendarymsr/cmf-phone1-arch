@@ -47,6 +47,7 @@ scripts/phone-ssh.sh "echo alarm | sudo -S -p '' sh -c 'tar -C / --no-overwrite-
 | `etc/tetris-android/hybris.env` | Umgebung für Programme, die über libhybris auf die Mali-GPU zugreifen |
 | `etc/tetris-android/vendor-init.allow` | Liste der Vendor-Init-Dateien, die der Container ausführen darf |
 | `etc/tetris-android/init/tetris-fp.rc`, `tetris-gnss.rc` | Eigene Init-Dateien für Fingerabdruck und GPS im Container |
+| `etc/udev/rules.d/60-tetris-bluetooth.rules` | Mainline-Kernel: Startet `tetris-bt-addr@hci0`, sobald der Bluetooth-Controller da ist |
 | `etc/udev/rules.d/78-tetris-modem.rules` | Markiert `ttyMD0` als AT-Port für ModemManager, `ccmni1` als Datennetz |
 | `etc/udev/rules.d/78-tetris-camera.rules` | Gibt die Kamera-Knoten an den Android-Kamera-Dienst im Container |
 | `etc/udev/rules.d/78-tetris-gnss.rules` | Gibt die GPS-Knoten an den Android-Benutzer `gps` (UID 1021) |
@@ -106,6 +107,8 @@ Ordnungsbeziehungen. Alle Dienste mit `tetris-` gehören zu diesem Projekt.
 | `tetris-boot-success` | Meldet dem Bootloader den erfolgreichen Start (Retry-Zähler in `misc`) | `tetris-phosh` | `graphical.target` |
 | `tetris-gpu-clean-shutdown` | Löscht beim sauberen Herunterfahren den Crash-Marker der GPU | `tetris-phosh` | `multi-user.target` |
 | `tetris-wlan` | Schaltet den WLAN-Chip ein, nachdem `conninfra` kalibriert hat | `tetris-phosh` | `multi-user.target` |
+| `tetris-wlan-nvram` | Nur Mainline-Kernel, erster Start: Kopiert die Kalibrierung des Funkteils von `nvdata` für den WLAN-Treiber | `nvdata`, vor `NetworkManager` | `multi-user.target` |
+| `tetris-bt-addr@hci0` | Nur Mainline-Kernel: Gibt dem Bluetooth-Controller seine Adresse aus `nvdata` | `nvdata`; gestartet von `60-tetris-bluetooth.rules` | keins (udev) |
 | `tetris-bt-bridge` | Verbindet `/dev/stpbt` mit `/dev/vhci` für BlueZ | `tetris-wlan`, vor `bluetooth` | `multi-user.target` |
 | `tetris-modem` | Startet die AT-Brücke `tetris-mdtty-bridge` nach dem Container | `tetris-android` | `multi-user.target` |
 | `tetris-sensors` | D-Bus-Dienst `net.hadess.SensorProxy` (SCP-Sensor-Hub) | – | `multi-user.target` |
@@ -189,6 +192,9 @@ genaue Ablauf eines Starts zeigt `systemd-analyze critical-chain` auf dem Telefo
 | `tetris-android-start-hals` | sh | Startet die HALs im Container, wartet auf sie |
 | `tetris-android-start-modem` | sh | Startet die Modem-CPU über `ccci_mdinit` |
 | `tetris-wlan-on` | sh | Schaltet das WLAN ein, sobald die Kalibrierung fertig ist |
+| `tetris-wlan-nvram` | sh | Mainline-Kernel: Holt die WLAN-Kalibrierdatei und startet den Treiber neu |
+| `tetris-hotspot` | sh | `on [Name [Passwort]]`, `off`, `status`: WLAN-Hotspot über NetworkManager, der die Verbindung teilt; nur mit dem Mainline-Kernel getestet |
+| `tetris-bt-addr` | sh | Mainline-Kernel: Übergibt dem Controller die Bluetooth-Adresse aus `nvdata` |
 | `tetris-bt-start` | sh | Startet die Bluetooth-Brücke. Die Geräteadresse kommt aus `nvdata` (`APCFG/APRDEB/BT_Addr`) |
 
 ### Hardware-Helfer

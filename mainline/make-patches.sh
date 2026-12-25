@@ -16,7 +16,7 @@ mkdir -p "$OUT"
 rm -f "$OUT"/*.patch
 git diff -- Documentation/devicetree/bindings include/dt-bindings \
     > "$OUT/0001-dt-bindings-cmf-phone-1-bindings.patch"
-git diff -- drivers include/linux MAINTAINERS > "$OUT/0002-cmf-phone-1-drivers.patch"
+git diff -- drivers sound include/linux MAINTAINERS > "$OUT/0002-cmf-phone-1-drivers.patch"
 git diff -- arch/arm64/boot/dts/mediatek arch/arm64/configs \
     > "$OUT/0003-arm64-dts-mediatek-add-mt6878-and-nothing-tetris.patch"
 ls -l "$OUT"

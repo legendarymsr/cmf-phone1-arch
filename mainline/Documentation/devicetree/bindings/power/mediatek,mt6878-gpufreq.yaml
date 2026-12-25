@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/mediatek,mt6878-gpufreq.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: MediaTek MT6878 GPU power and frequency controller
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+description:
+  Power domain and clock of the MT6878's Mali GPU. An embedded controller
+  (GPUEB) with its own firmware switches the GPU's power, clocks and supplies;
+  it takes requests through a mailbox and reports its state in shared memory.
+  The bootloader starts it and it stays on.
+
+properties:
+  $nodename:
+    pattern: '^power-controller@[a-f0-9]+$'
+
+  compatible:
+    const: mediatek,mt6878-gpufreq
+
+  reg:
+    items:
+      - description: GPR memory area
+      - description: RPC memory area
+
+  reg-names:
+    items:
+      - const: gpr
+      - const: rpc
+
+  clocks:
+    items:
+      - description: main clock of the embedded controller (EB)
+
+  clock-names:
+    items:
+      - const: eb
+
+  mboxes:
+    items:
+      - description: frequency control
+      - description: sleep control
+
+  mbox-names:
+    items:
+      - const: gpufreq
+      - const: sleep
+
+  memory-region:
+    items:
+      - description: phandle to the GPUEB shared memory
+
+  "#clock-cells":
+    const: 1
+
+  "#nvmem-cell-cells":
+    const: 0
+
+  "#power-domain-cells":
+    const: 0
+
+  shader-present:
+    type: object
+
+required:
+  - compatible
+  - reg
+  - reg-names
+  - clocks
+  - clock-names
+  - mboxes
+  - mbox-names
+  - memory-region
+  - "#clock-cells"
+  - "#power-domain-cells"
+
+additionalProperties: false
+
+examples:
+  - |
+    soc {
+        #address-cells = <2>;
+        #size-cells = <2>;
+
+        power-controller@13c3fd1c {
+            compatible = "mediatek,mt6878-gpufreq";
+            reg = <0 0x13c3fd1c 0 0x64>, <0 0x13f90000 0 0x2000>;
+            reg-names = "gpr", "rpc";
+            clocks = <&clk26m>;
+            clock-names = "eb";
+            mboxes = <&gpueb_mbox 1>, <&gpueb_mbox 2>;
+            mbox-names = "gpufreq", "sleep";
+            memory-region = <&gpueb_shared>;
+            #clock-cells = <1>;
+            #nvmem-cell-cells = <0>;
+            #power-domain-cells = <0>;
+
+            shader-present {
+            };
+        };
+    };

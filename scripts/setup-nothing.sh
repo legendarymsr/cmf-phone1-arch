@@ -41,7 +41,7 @@ echo "== wlroots (ours)"
 }
 
 echo "== packages"
-sudo_ 'pacman -Sy --noconfirm --needed base-devel meson ninja wayland-protocols gtk4 gtk4-layer-shell libadwaita python-gobject python-cairo python-numpy gnome-online-accounts accountsservice polkit-gnome xdg-desktop-portal-gtk xdg-desktop-portal-wlr xorg-xwayland squeekboard grim'
+sudo_ 'pacman -Sy --noconfirm --needed base-devel mesa-utils meson ninja wayland-protocols gtk4 gtk4-layer-shell libadwaita python-gobject python-cairo python-numpy gnome-online-accounts accountsservice polkit-gnome xdg-desktop-portal-gtk xdg-desktop-portal-wlr xorg-xwayland squeekboard grim'
 
 echo "== source"
 tar -C "$SRC" --exclude=./.git --exclude=./src --exclude=./pkg --exclude=./build \

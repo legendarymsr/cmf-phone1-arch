@@ -29,7 +29,7 @@ PACKAGES=(
     phosh phoc squeekboard phosh-mobile-settings gnome-console gnome-control-center
     gnome-text-editor nautilus adwaita-icon-theme cantarell-fonts noto-fonts noto-fonts-emoji zenity
     # system
-    networkmanager modemmanager chatty gnome-calls gnome-maps wpa_supplicant iw feedbackd gnome-keyring bluez bluez-utils
+    networkmanager dnsmasq nftables modemmanager chatty gnome-calls gnome-maps wpa_supplicant iw wireless-regdb feedbackd gnome-keyring bluez bluez-utils
     openssh sudo vim htop bash-completion usbutils pciutils e2fsprogs
     # gcc: crt files + libgcc for the cross-compiled helpers below; the rest for the
     # on-phone builds of scripts/setup-phone.sh (libhybris, wlroots, ModemManager plugin)
@@ -174,7 +174,7 @@ arch-chroot "$MNT" /bin/bash -euxo pipefail -c "
     # our GKI kernel has no Landlock yet, so pacman's download sandbox fails on the phone too
     grep -q '^DisableSandbox' /etc/pacman.conf || sed -i '/^\\[options\\]/a DisableSandbox' /etc/pacman.conf
     usermod -aG wheel,video,input,audio,network alarm
-    systemctl enable sshd NetworkManager ModemManager systemd-networkd tetris-phosh tetris-growfs tetris-wlan bluetooth tetris-boot-success tetris-bt-bridge tetris-modem tetris-cpuidle tetris-vibra tetris-torch tetris-sensors tetris-splash-stop tetris-usb-role tetris-gpu-clean-shutdown tetris-thermal
+    systemctl enable sshd NetworkManager ModemManager systemd-networkd tetris-phosh tetris-growfs tetris-wlan tetris-wlan-nvram bluetooth tetris-boot-success tetris-bt-bridge tetris-modem tetris-cpuidle tetris-vibra tetris-torch tetris-sensors tetris-splash-stop tetris-usb-role tetris-gpu-clean-shutdown tetris-thermal
     systemctl mask iio-sensor-proxy  # no IIO sensors here; tetris-sensors serves its D-Bus API
     systemctl --global enable sm.puri.Chatty-daemon  # SMS arrive while the Chats window is closed
     systemctl --global enable tetris-screenshot   # both volume keys: screenshot

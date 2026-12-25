@@ -140,8 +140,10 @@ def q(s):
 # ---- topckgen / vlpckgen ----------------------------------------------------------------------
 
 
-# parent names the vendor misspells
-RENAME = {'"armpll_bl"': '"armpll-bl"', '"armpll_ll"': '"armpll-ll"'}
+# parent names the vendor misspells, or that nothing defines (the UFS bus clocks)
+RENAME = {'"armpll_bl"': '"armpll-bl"', '"armpll_ll"': '"armpll-ll"',
+          '"hf_fufs_faxi_ck"': '"top_axi_ufs_ck"',
+          '"hf_fufs_fmem_sub_ck"': '"top_mem_sub_ufs_ck"'}
 
 
 def factors(decl):
@@ -264,6 +266,7 @@ def gates(src, decl, macros):
     out = []
     for mac, a in calls(table(src, decl)):
         idn, name, par, sh = a
+        par = RENAME.get(par, par)
         define(name.strip('"'), idn)
         use(par.strip('"'), name)
         out.append("\t%s(%s, %s, %s, %d)," % (mac, idn, name, par, val(sh)))
@@ -353,19 +356,32 @@ GATE_BLOCKS = [  # file text, table, compatible, desc name, header block
     (peri_c, "mtk_gate ufsao_clks", peri_macros, "mediatek,mt6878-ufscfg-ao", "UFSCFG_AO"),
     (peri_c, "mtk_gate ufspdn_clks", peri_macros, "mediatek,mt6878-ufscfg-pdn", "UFSCFG_PDN"),
 ]
+# blocks with reset lines: desc name -> set register (clear is +4), from the vendor dts
+# (ti,syscon-reset: 0 UniPro, 1 crypto, 2 UFSHCI)
+RESETS = {"ufspdn_desc": 0x48}
 gate_out = []
 gate_match = []
 for src, decl, macros, compat, blk in GATE_BLOCKS:
     rows, tname = gate_block(src, decl, macros, None)
     desc = tname.replace("_clks", "_desc")
     gate_out += rows
+    rst = desc.replace("_desc", "_rst")
+    if desc in RESETS:
+        gate_out += ["/* bit 0: UniPro, 1: crypto, 2: UFSHCI */",
+                     "static u16 %s_ofs[] = { 0x%x };" % (rst, RESETS[desc]), "",
+                     "static const struct mtk_clk_rst_desc %s_desc = {" % rst,
+                     "\t.version = MTK_RST_SET_CLR,",
+                     "\t.rst_bank_ofs = %s_ofs," % rst,
+                     "\t.rst_bank_nr = ARRAY_SIZE(%s_ofs)," % rst, "};", ""]
     gate_out += ["static const struct mtk_clk_desc %s = {" % desc,
-                 "\t.clks = %s," % tname, "\t.num_clks = ARRAY_SIZE(%s)," % tname, "};", ""]
+                 "\t.clks = %s," % tname, "\t.num_clks = ARRAY_SIZE(%s)," % tname]
+    if desc in RESETS:
+        gate_out.append("\t.rst_desc = &%s_desc," % rst)
+    gate_out += ["};", ""]
     gate_match.append((compat, desc))
 
 # names the vendor tree defines outside these blocks (fixed clocks in its dts)
-EXTERNAL = {"clk26m", "clk13m", "clk32k", "ulposc", "ulposc3", "vowpll", "dummy",
-            "hf_fufs_faxi_ck", "hf_fufs_fmem_sub_ck"}
+EXTERNAL = {"clk26m", "clk13m", "clk32k", "ulposc", "ulposc3", "vowpll", "dummy"}
 missing = sorted(p for p in used if p not in defined and p not in EXTERNAL)
 
 # ---- id checks ------------------------------------------------------------------------------

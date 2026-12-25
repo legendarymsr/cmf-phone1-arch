@@ -292,4 +292,79 @@ bereit und legt die Regler-Geräte an (Mainlines `mt6363-regulator`, unser
 (`mainline/drivers/spmi/spmi-mtk-pmif.c`): Er richtete seinen Software-Kanal erst ein, nachdem
 er den Bus angelegt hatte, sodass ein fest eingebauter PMIC-Treiber, der sofort probte, seine
 Befehle ins falsche Register schrieb. Mit dem VTP-Regler des MT6369 antwortet der
-Touch-Controller. Es fehlen noch UFS und der Display-Pfad.
+Touch-Controller. UFS läuft mit Mainlines `ufs-mediatek`; M-PHY und Power-Domain steuert die
+Firmware. An der Versorgung VEMC zeigten sich zwei Fehler in Mainlines `mt6363-regulator`
+(`mainline/drivers/regulator/mt6363-regulator.c`): Er las 1,2 V statt 3,0 V. Mit dem Speicher
+startet Arch Linux unter 7.3 (`ROOTFS=1 mainline/test/build-boot73.sh`): Der Speicher wird nur
+gelesen, alle Änderungen bleiben im RAM. Auch die Nothing-Oberfläche startet, per Software
+gerendert auf dem Framebuffer des Bootloaders. CPU-Takt (`mediatek-cpufreq-hw`), 23
+Temperatursensoren (`mt6878-lvts.c`, liest nur: Die Firmware betreibt sie) sowie Ein/Aus- und
+Lautstärketasten funktionieren ebenfalls. Schreiben auf UFS ist nicht getestet; Display-Pfad und
+Modem fehlen noch.
+
+WLAN funktioniert als Client und als Hotspot (beides getestet auf 2,4 GHz mit WPA2) mit Mainlines `mt7921`, das in
+`mt7921/soc*.c` einen Plattformteil bekommt. Der Kern ist der des MT7921, hängt aber am Bus des
+SoC, und drei Dinge sind anders. Die Firmware hat schon der Bootloader geladen, der Treiber startet
+sie nur. Diese Firmware kennt nur MediaTeks älteren Befehlssatz, deshalb übersetzt `soc_mcu.c` die
+Befehle von mt76. Und die Kalibrierdaten des Funkteils kommen von der Partition `nvdata` des
+Handys: Der Treiber lädt die Datei `APCFG/APRDEB/WIFI` von dort als Firmware
+`mediatek/mt6878_wifi_nvram.bin` (`soc_nvram.c`; darin steht auch die MAC-Adresse). Ohne sie läuft
+WLAN unkalibriert und findet keine 5-GHz-Netze. Die Datei gehört zu genau einem Handy und liegt
+deshalb nicht in diesem Repository; der Dienst `tetris-wlan-nvram` holt sie beim ersten Start mit
+einem Mainline-Kernel (das Test-Initramfs kopiert sie in das RAM-Overlay).
+
+Der Funkteil um den Kern herum hat einen eigenen Treiber, `drivers/soc/mediatek/mt6878-consys.c`. Er
+schaltet Strombereich, Spannungen und Takte ein, solange eine der Funkarten benutzt wird, und gibt
+jedem Kern eine Reset-Leitung, die dessen Boot-ROM startet. Damit startet der WLAN-Treiber die
+Firmware nach einem Absturz neu und schaltet den Kern im Standby ab (getestet mit `pm_test`, nicht
+mit echtem Schlaf). Das Stromsparen der Firmware bleibt aus, weil es in Tests Pakete verloren hat.
+
+Als Hotspot sendet die Firmware die Beacons selbst, der Treiber gibt ihr den Inhalt. Frames an ein
+Gerät, das sie gerade erst einrichtet, verwirft sie; deshalb wartet der Treiber auf ihre Antwort,
+bevor die Anmeldung bestätigt wird. Getestet mit einem Gerät. Er kann neben der Verbindung zu einem
+WLAN laufen, auf demselben Kanal; `tetris-hotspot` richtet das über NetworkManager ein (getestet mit
+einem simulierten Gerät).
+
+Bluetooth hat einen kleinen eigenen Treiber, `mainline/drivers/bluetooth/btmt6878.c`, denn Mainlines
+MediaTek-Treiber kennen nur Chips an USB, SDIO oder einer seriellen Leitung. Hier teilt sich der
+Kern Speicher mit dem Kernel: HCI-Pakete laufen durch zwei Ringe hinter der Firmware, und je ein
+Register pro Seite dient als Klingel. Eingeschaltet wird der Kern vom Treiber des Funkteils. Der
+Controller hat keine eigene Adresse: Der Dienst `tetris-bt-addr@hci0`, den eine udev-Regel startet,
+liest die Adresse des Handys aus `nvdata` (`APCFG/APRDEB/BT_Addr`) und gibt sie dem Kernel. Die
+Brücke `tetris-bt-bridge` braucht es dort nicht. Sprache läuft nicht durch die Ringe, sondern durch
+einen kleinen Speicher mit eigenem Interrupt; der Treiber macht daraus gewöhnliche HCI-Pakete. Das
+geht mit mSBC, das PipeWire selbst kodiert, nicht aber mit dem älteren CVSD. Getestet sind Suche,
+Kopplung, Daten, Musik und Sprache mit einem PC als Gegenstelle, Betrieb neben WLAN, ein
+Firmware-Absturz und Standby (`pm_test`), nicht aber echte Kopfhörer und Eingabegeräte.
+
+Ton braucht drei Teile. Das Audio-Frontend des SoC (`mainline/sound/soc/mediatek/mt6878/`, auf
+MediaTeks gemeinsamem Code) bewegt die Samples zwischen Speicher und seinen Anschlüssen: I2S-Port 4
+mit dem Lautsprecherverstärker (Mainlines `aw88261`) und die serielle Verbindung zum PMIC MT6369.
+Dessen Codec (`mainline/sound/soc/codecs/mt6369.c`) hat die Treiberstufen für Kopfhörer und
+Hörmuschel und einen Mikrofonkanal, der entweder für das Mikrofon des Handys oder das des Headsets
+da ist. Der 26-MHz-Takt des Codecs ist ein Ausgang des Taktchips MT6685 (`clk-mt6685.c`). Der PMIC
+schickt seine Daten mit einem eigenen Takt; beim Start der Karte wird mit Testimpulsen ermittelt,
+bei welcher Phase sie abzutasten sind. Alles läuft mit 48 kHz, den Rest rechnet PipeWire um. Das
+UCM-Profil `conf.d/mt6878` bietet Lautsprecher, Kopfhörer, Hörmuschel und beide Mikrofone. Eine
+Buchsenerkennung fehlt noch, Kopfhörer wählt man also von Hand; sie sind nicht getestet,
+Lautsprecher, Hörmuschel und Mikrofon schon.
+
+Im selben MT6685 sitzt die Echtzeituhr (`mainline/drivers/rtc/rtc-mt6685.c`). Der Kernel stellt beim
+Start seine Zeit nach ihr, und ihr Wecker löst über den SPMI-Bus einen Interrupt aus,
+der das Handy auch weckt.
+
+Standby geht mit Mainline als „Suspend to Idle“ (`echo freeze > /sys/power/state`). Alle Geräte und
+die CPUs sind aus, noch nicht aber die gemeinsam genutzten Teile des SoC und der Speicher; das spart
+also bisher wenig. CPUs, Cluster und der Block darum herum (MCUSYS) schalten sich auch im Leerlauf
+über die Firmware (PSCI) ab; der Systemtimer weckt sie, weil ihre eigenen Timer dann stehen. Zwei Fehler mussten vorher weg: Der USB-Controller
+schläft nicht ein, solange der Treiber VBUS erzwingt, deshalb nimmt mtu3 das für diese Zeit zurück.
+Und der Kernel schaltet die Power-Domain der GPU beim Aufwachen sehr früh ein, wenn die
+Geräte-Interrupts noch gesperrt sind; die Antwort der GPU-Firmware kam nie an, deshalb bleibt der
+Mailbox-Interrupt jetzt an. WLAN, Ton und GPU laufen nach dem Standby weiter, Bluetooth startet neu
+und verliert seine Verbindungen. Das installierte System verbietet Standby weiterhin, weil der
+Vendor-Kernel darin hängen bleibt.
+
+Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
+Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die
+Mali-G615 ab 26.3. simpledrm kopiert die Bilder der GPU mit der CPU, deshalb ergänzt
+`apply-to-tree.sh` dort einen Cache-Abgleich; ohne ihn können Reste alter Bilder erscheinen.

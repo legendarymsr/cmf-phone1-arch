@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..d0b9ea998
+index 000000000..b7a48597b
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,295 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -23,14 +23,19 @@ index 000000000..d0b9ea998
 + * What mainline 7.3 can drive on this phone with our ports: pins, the I2C buses, and on
 + * them the MT6375 SubPMIC (core, Type-C, charger, ADC, gauge), the touch controller, the
 + * haptic driver, the flash LED, the USB-C audio switch and the speaker amplifier.
-+ * Not described yet: display, GPU, UFS storage (needs its clocks and PHY), USB, PMIC
-+ * regulators (MT6363/MT6369), modem, Wi-Fi/BT, audio. The bootloader passes the memory
++ * Also USB, the PMIC regulators (MT6363/MT6369) and the UFS storage.
++ * In the files it includes: GPU, Wi-Fi, Bluetooth, and sound with the PMIC's codec.
++ * Not described yet: display and modem. The bootloader passes the memory
 + * size and the reserved memory; the console is the framebuffer the bootloader leaves on
 + * (no UART on the phone's connectors).
 + */
 +/dts-v1/;
 +
++#include <dt-bindings/input/input.h>
++#include <dt-bindings/pinctrl/mt65xx.h>
++
 +#include "mt6878.dtsi"
++#include "mt6878-thermal.dtsi"
 +#include "tetris-mt6375.dtsi"
 +#include "tetris-pmic.dtsi"
 +#include "tetris-hl5280-audioswitch.dtsi"
@@ -80,8 +85,66 @@ index 000000000..d0b9ea998
 +		 * in the linear map. The boot shim keeps this node instead of the bootloader's.
 +		 */
 +		splash_mem: framebuffer@fe0d0000 {
-+			reg = <0 0xfe0d0000 0 0x1f2f000>;
++			reg = <0 0xfe0d0000 0 0x1f2e000>;
 +			no-map;
++		};
++
++		/*
++		 * Shared memory of the GPU's firmware. The bootloader allocates it; the boot
++		 * shim puts the real address here and into the log area behind it.
++		 */
++		gpueb_shared: gpueb@7fe70000 {
++			reg = <0 0x7fe70000 0 0x4000>;
++			no-map;
++		};
++
++		gpueb-log@7fe74000 {
++			reg = <0 0x7fe74000 0 0x17c000>;
++			no-map;
++		};
++
++		/*
++		 * The firmware of the radios with its working memory, as the bootloader reserves
++		 * and fills it (mblock-*-consys_emi_reserved)
++		 */
++		consys_mem: consys@85e00000 {
++			reg = <0 0x85e00000 0 0xd00000>;
++			no-map;
++		};
++
++		/*
++		 * The memory the Wi-Fi core may access, as the bootloader reserves and opens it
++		 * (mblock-*-wifi-reserve-memory_dma), but mapped: bounce buffers need that.
++		 */
++		wifi_dma_mem: wifi-dma@86b00000 {
++			compatible = "restricted-dma-pool";
++			reg = <0 0x86b00000 0 0x1400000>;
++		};
++
++		/*
++		 * Copy of the chip's efuse data. Reading the efuses themselves hangs the bus
++		 * (firmware only), the bootloader hands the data over in its own device tree;
++		 * the boot shim puts it into the last page of the framebuffer's reservation,
++		 * which lies behind the three buffers.
++		 */
++		efuse_mem: nvram@ffffe000 {
++			compatible = "nvmem-rmem";
++			reg = <0 0xffffe000 0 0x1000>;
++			no-map;
++
++			nvmem-layout {
++				compatible = "fixed-layout";
++				#address-cells = <1>;
++				#size-cells = <1>;
++
++				lvts_calib1: calib@1ac {
++					reg = <0x1ac 0x30>;
++				};
++
++				lvts_calib2: calib@140 {
++					reg = <0x140 0x14>;
++				};
++			};
 +		};
 +	};
 +
@@ -100,10 +163,53 @@ index 000000000..d0b9ea998
 +		regulator-always-on;
 +	};
 +
++	/* volume down is a GPIO, power and volume up are on the PMIC (tetris-pmic.dtsi) */
++	gpio-keys {
++		compatible = "gpio-keys";
++		pinctrl-names = "default";
++		pinctrl-0 = <&gpio_keys_pins>;
++
++		key-volume-down {
++			label = "Volume Down";
++			linux,code = <KEY_VOLUMEDOWN>;
++			gpios = <&pio 54 GPIO_ACTIVE_LOW>;
++			debounce-interval = <30>;
++			wakeup-source;
++		};
++	};
++
 +	/* the bootloader overwrites the size (8 GiB on this phone) */
 +	memory@40000000 {
 +		device_type = "memory";
 +		reg = <0 0x40000000 0 0x40000000>;
++	};
++};
++
++&gpu {
++	status = "okay";
++};
++
++&gpueb_mbox {
++	status = "okay";
++};
++
++&gpufreq {
++	status = "okay";
++};
++
++&lvts {
++	nvmem-cells = <&lvts_calib1>, <&lvts_calib2>;
++	nvmem-cell-names = "calib-1", "calib-2";
++	status = "okay";
++};
++
++&pio {
++	gpio_keys_pins: gpio-keys-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(54) | 0)>;	/* GPIO */
++			input-enable;
++			bias-pull-up;
++		};
 +	};
 +};
 +
@@ -135,6 +241,15 @@ index 000000000..d0b9ea998
 +	status = "okay";
 +};
 +
++/*
++ * UFS storage. The vendor also names VUFS12 as VCCQ, but switches it off (off on the running
++ * vendor system: the device takes its I/O supply from the always-on VUFS18).
++ */
++&ufshci {
++	vcc-supply = <&mt6363_vemc>;
++	status = "okay";
++};
++
 +/* haptic driver */
 +&i2c0 {
 +	status = "okay";
@@ -159,12 +274,579 @@ index 000000000..d0b9ea998
 +	status = "okay";
 +	clock-frequency = <400000>;
 +};
++
++&consys {
++	pinctrl-names = "default";
++	pinctrl-0 = <&consys_pins>;
++	vrfio18-supply = <&mt6363_vrfio18>;
++	vcn33-1-supply = <&mt6369_vcn33_1>;
++	vcn33-2-supply = <&mt6369_vcn33_2>;
++	status = "okay";
++};
++
++&consys_bt {
++	memory-region = <&consys_mem>;
++};
++
++&consys_wifi {
++	memory-region = <&wifi_dma_mem>;
++};
++
++&pio {
++	/* lines between the SoC and the radio chip MT6631; function 1 is CONN_* on all of them */
++	consys_pins: consys-pins {
++		pins-lines {
++			pinmux = <(MTK_PIN_NO(172) | 1)>, <(MTK_PIN_NO(174) | 1)>,
++				 <(MTK_PIN_NO(176) | 1)>, <(MTK_PIN_NO(177) | 1)>,
++				 <(MTK_PIN_NO(178) | 1)>, <(MTK_PIN_NO(179) | 1)>,
++				 <(MTK_PIN_NO(180) | 1)>;
++			drive-strength = <4>;
++		};
++
++		/* data of the top part and of Bluetooth */
++		pins-data {
++			pinmux = <(MTK_PIN_NO(173) | 1)>, <(MTK_PIN_NO(175) | 1)>;
++			drive-strength = <4>;
++			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
++		};
++	};
++};
+diff --git a/arch/arm64/boot/dts/mediatek/mt6878-thermal.dtsi b/arch/arm64/boot/dts/mediatek/mt6878-thermal.dtsi
+new file mode 100644
+index 000000000..8172e80de
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/mt6878-thermal.dtsi
+@@ -0,0 +1,524 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++/*
++ * MT6878 thermal zones: one per sensor (mt6878-lvts.c, no interrupts: polled). The CPU zones
++ * slow down their cluster from 90 degrees on; the firmware resets the chip at 119 degrees.
++ */
++#include <dt-bindings/thermal/thermal.h>
++
++/ {
++	thermal-zones {
++		big0-1-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 0>;
++
++			trips {
++				big0_1_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big0_1_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big0-2-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 1>;
++
++			trips {
++				big0_2_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big0_2_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big1-1-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 2>;
++
++			trips {
++				big1_1_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big1_1_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big1-2-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 3>;
++
++			trips {
++				big1_2_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big1_2_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big2-1-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 4>;
++
++			trips {
++				big2_1_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big2_1_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big2-2-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 5>;
++
++			trips {
++				big2_2_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big2_2_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big3-1-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 6>;
++
++			trips {
++				big3_1_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big3_1_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		big3-2-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 7>;
++
++			trips {
++				big3_2_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&big3_2_passive>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu5 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu6 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu7 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little0-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 8>;
++
++			trips {
++				little0_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little0_passive>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little1-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 9>;
++
++			trips {
++				little1_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little1_passive>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little2-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 10>;
++
++			trips {
++				little2_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little2_passive>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		little3-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <1000>;
++			thermal-sensors = <&lvts 11>;
++
++			trips {
++				little3_passive: passive {
++					temperature = <90000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&little3_passive>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu1 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu2 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>,
++							 <&cpu3 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		dsu1-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 12>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		dsu2-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 13>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		soc-top1-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 14>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		soc-top2-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 15>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		apu-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 16>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		soc-bot1-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 17>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		soc-bot2-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 18>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		modem1-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 19>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		modem2-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 20>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		modem3-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 21>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		modem4-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&lvts 22>;
++
++			trips {
++				critical {
++					temperature = <115000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++	};
++};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..f62179a0a
+index 000000000..e575ecd0c
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,542 @@
+@@ -0,0 +1,835 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -183,6 +865,8 @@ index 000000000..f62179a0a
 +
 +#include <dt-bindings/clock/mediatek,mt6878-clk.h>
 +#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/power/mediatek,mt6878-power.h>
++#include <dt-bindings/reset/mediatek,mt6878-consys.h>
 +#include <dt-bindings/interrupt-controller/irq.h>
 +#include <dt-bindings/gpio/gpio.h>
 +#include <dt-bindings/phy/phy.h>
@@ -201,6 +885,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a55";
 +			reg = <0x000>;
++			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
 +		};
@@ -209,6 +896,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a55";
 +			reg = <0x100>;
++			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
 +		};
@@ -217,6 +907,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a55";
 +			reg = <0x200>;
++			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
 +		};
@@ -225,6 +918,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a55";
 +			reg = <0x300>;
++			performance-domains = <&performance 0>;
++			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff_l>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <267>;
 +		};
@@ -233,6 +929,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a78";
 +			reg = <0x400>;
++			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
 +		};
@@ -241,6 +940,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a78";
 +			reg = <0x500>;
++			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
 +		};
@@ -249,6 +951,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a78";
 +			reg = <0x600>;
++			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
 +		};
@@ -257,6 +962,9 @@ index 000000000..f62179a0a
 +			device_type = "cpu";
 +			compatible = "arm,cortex-a78";
 +			reg = <0x700>;
++			performance-domains = <&performance 1>;
++			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff_b>;
++			#cooling-cells = <2>;
 +			enable-method = "psci";
 +			capacity-dmips-mhz = <1024>;
 +		};
@@ -289,6 +997,65 @@ index 000000000..f62179a0a
 +				};
 +			};
 +		};
++
++		/* the firmware also knows a deeper one (0x020100ff), not used yet */
++		idle-states {
++			entry-method = "psci";
++
++			cpuoff_l: cpuoff-l {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x00010000>;
++				local-timer-stop;
++				entry-latency-us = <25>;
++				exit-latency-us = <57>;
++				min-residency-us = <5700>;
++			};
++
++			cpuoff_b: cpuoff-b {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x00010000>;
++				local-timer-stop;
++				entry-latency-us = <35>;
++				exit-latency-us = <82>;
++				min-residency-us = <1890>;
++			};
++
++			clusteroff_l: clusteroff-l {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x01010001>;
++				local-timer-stop;
++				entry-latency-us = <57>;
++				exit-latency-us = <134>;
++				min-residency-us = <5700>;
++			};
++
++			clusteroff_b: clusteroff-b {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x01010001>;
++				local-timer-stop;
++				entry-latency-us = <50>;
++				exit-latency-us = <144>;
++				min-residency-us = <2460>;
++			};
++			mcusysoff_l: mcusysoff-l {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x02010007>;
++				local-timer-stop;
++				entry-latency-us = <863>;
++				exit-latency-us = <1237>;
++				min-residency-us = <5700>;
++			};
++
++			mcusysoff_b: mcusysoff-b {
++				compatible = "arm,idle-state";
++				arm,psci-suspend-param = <0x02010007>;
++				local-timer-stop;
++				entry-latency-us = <648>;
++				exit-latency-us = <1172>;
++				min-residency-us = <4570>;
++			};
++
++		};
 +	};
 +
 +	clk26m: oscillator-26m {
@@ -296,6 +1063,15 @@ index 000000000..f62179a0a
 +		#clock-cells = <0>;
 +		clock-frequency = <26000000>;
 +		clock-output-names = "clk26m";
++	};
++
++	clk13m: fixed-factor-clock-13m {
++		compatible = "fixed-factor-clock";
++		#clock-cells = <0>;
++		clocks = <&clk26m>;
++		clock-mult = <1>;
++		clock-div = <2>;
++		clock-output-names = "clk13m";
 +	};
 +
 +	clk32k: oscillator-32k {
@@ -331,6 +1107,16 @@ index 000000000..f62179a0a
 +		#size-cells = <2>;
 +		ranges;
 +
++		/*
++		 * CPU clocks and voltages: the MCUPM firmware (loaded by the bootloader) does the
++		 * switching; it gives its frequency tables and takes the requests in SRAM.
++		 */
++		performance: performance-controller@11bc10 {
++			compatible = "mediatek,cpufreq-hw";
++			reg = <0 0x0011bc10 0 0x120>, <0 0x0011bd30 0 0x120>;
++			#performance-domain-cells = <1>;
++		};
++
 +		gic: interrupt-controller@c000000 {
 +			compatible = "arm,gic-v3";
 +			#interrupt-cells = <4>;
@@ -354,7 +1140,7 @@ index 000000000..f62179a0a
 +
 +		/* clock controllers (drivers/clk/mediatek/clk-mt6878-*.c) */
 +		topckgen: clock-controller@10000000 {
-+			compatible = "mediatek,mt6878-topckgen";
++			compatible = "mediatek,mt6878-topckgen", "syscon";
 +			reg = <0 0x10000000 0 0x1000>;
 +			#clock-cells = <1>;
 +		};
@@ -393,6 +1179,43 @@ index 000000000..f62179a0a
 +			compatible = "mediatek,mt6878-ufscfg-pdn";
 +			reg = <0 0x112bb000 0 0x1000>;
 +			#clock-cells = <1>;
++			#reset-cells = <1>;
++		};
++
++		/*
++		 * UFS host. No "phys": on this SoC the M-PHY is run by the firmware (the vendor's
++		 * PHY driver does nothing for "mphy-ver" 1), and so is the power domain, through
++		 * SMC calls (ufs-rtff-mtcmos).
++		 */
++		ufshci: ufshci@112b0000 {
++			compatible = "mediatek,mt6878-ufshci", "mediatek,mt8183-ufshci";
++			reg = <0 0x112b0000 0 0x2300>;
++			interrupts = <GIC_SPI 393 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&topckgen CLK_TOP_UFS_SEL>,
++				 <&topckgen CLK_TOP_AES_UFSFDE_SEL>,
++				 <&topckgen CLK_TOP_UFS_MBIST_SEL>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_TX_SYM>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM0>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_RX_SYM1>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SYS>,
++				 <&ufscfg_ao CLK_UFSAO_UNIPRO_SAP_CFG>,
++				 <&ufscfg_ao CLK_UFSAO_PHY_TOP_AHB_S_BUS>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AES>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AHB>,
++				 <&ufscfg_pdn CLK_UFSPDN_UFSHCI_AXI>;
++			clock-names = "ufs_sel", "ufs_fde", "ufs_mbist",
++				      "unipro_tx_sym", "unipro_rx_sym0", "unipro_rx_sym1",
++				      "unipro_sys", "unipro_phy_sap", "phy_top_ahb_s_bus",
++				      "ufshci_ufs", "ufshci_aes", "ufshci_ufs_ahb",
++				      "ufshci_aes_axi";
++			freq-table-hz = <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>,
++					<0 0>, <0 0>, <0 0>, <0 0>, <0 0>, <0 0>;
++			resets = <&ufscfg_pdn 0>, <&ufscfg_pdn 1>, <&ufscfg_pdn 2>;
++			reset-names = "unipro_rst", "crypto_rst", "hci_rst";
++			mediatek,ufs-disable-mcq;
++			mediatek,ufs-rtff-mtcmos;
++			status = "disabled";
 +		};
 +
 +		imp_iic_wrap_e: clock-controller@11c25000 {
@@ -469,8 +1292,70 @@ index 000000000..f62179a0a
 +		 * SPMI bus to the PMICs (MT6363, MT6369, MT6319), laid out as on MT8195. The PMIF
 +		 * sits in the always-on VLP domain; the driver only turns these clocks on.
 +		 */
++		/* sensors set up and also used by the firmware, only read here */
++		lvts: thermal-sensor@10315000 {
++			compatible = "mediatek,mt6878-lvts";
++			reg = <0 0x10315000 0 0x1000>, <0 0x10316000 0 0x1000>;
++			#thermal-sensor-cells = <1>;
++			status = "disabled";
++		};
++
++		/* Mali-G615 MC2 (r1p3) */
++		gpu: gpu@13000000 {
++			compatible = "mediatek,mt6878-mali", "arm,mali-valhall-csf";
++			reg = <0 0x13000000 0 0x480000>;
++			interrupts = <GIC_SPI 271 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 270 IRQ_TYPE_LEVEL_HIGH 0>,
++				     <GIC_SPI 269 IRQ_TYPE_LEVEL_HIGH 0>;
++			interrupt-names = "job", "mmu", "gpu";
++			clocks = <&gpufreq 0>;
++			clock-names = "core";
++			nvmem-cells = <&gpu_shader_present>;
++			nvmem-cell-names = "shader-present";
++			power-domains = <&gpufreq>;
++			#cooling-cells = <2>;
++			status = "disabled";
++		};
++
++		/*
++		 * The GPUEB, a controller with its own firmware (started by the bootloader),
++		 * switches the GPU's power, clocks and voltages on request.
++		 */
++		gpufreq: power-controller@13c3fd1c {
++			compatible = "mediatek,mt6878-gpufreq";
++			reg = <0 0x13c3fd1c 0 0x64>, <0 0x13f90000 0 0x2000>;
++			reg-names = "gpr", "rpc";
++			clocks = <&clk26m>;
++			clock-names = "eb";
++			mboxes = <&gpueb_mbox 1>, <&gpueb_mbox 2>;
++			mbox-names = "gpufreq", "sleep";
++			memory-region = <&gpueb_shared>;
++			#clock-cells = <1>;
++			#nvmem-cell-cells = <0>;
++			#power-domain-cells = <0>;
++			status = "disabled";
++
++			gpu_shader_present: shader-present {
++			};
++		};
++
++		gpueb_mbox: mailbox@13c3fd80 {
++			compatible = "mediatek,mt6878-gpueb-mbox";
++			reg = <0 0x13c3fd80 0 0x280>, <0 0x13c62000 0 0x7c>;
++			reg-names = "data", "ctl";
++			interrupts = <GIC_SPI 273 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&clk26m>;
++			#mbox-cells = <1>;
++			status = "disabled";
++		};
++
 +		spmi: spmi@1cc04000 {
 +			compatible = "mediatek,mt6878-spmi", "mediatek,mt8195-spmi";
++			/* the PMICs' interrupts (RCS), an internal line of the pin controller */
++			interrupts-extended = <&pio 212 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "rcs";
++			interrupt-controller;
++			#interrupt-cells = <3>;
 +			reg = <0 0x1cc04000 0 0x900>, <0 0x1cc01000 0 0x100>;
 +			reg-names = "pmif", "spmimst";
 +			clocks = <&vlpckgen CLK_VLP_PWRAP_ULPOSC_SEL>, <&clk26m>,
@@ -479,6 +1364,13 @@ index 000000000..f62179a0a
 +			#address-cells = <2>;
 +			#size-cells = <0>;
 +			status = "disabled";
++		};
++		/* wakes the CPUs whose own timer stops in an idle state */
++		systimer: timer@1cc10000 {
++			compatible = "mediatek,mt6878-timer", "mediatek,mt6765-timer";
++			reg = <0 0x1cc10000 0 0x1000>;
++			interrupts = <GIC_SPI 249 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&clk13m>;
 +		};
 +
 +		uart0: serial@11001000 {
@@ -496,6 +1388,32 @@ index 000000000..f62179a0a
 +			interrupts = <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH 0>;
 +			clocks = <&clk26m>, <&pericfg_ao CLK_PERAOP_UART1>;
 +			clock-names = "baud", "bus";
++			status = "disabled";
++		};
++
++		afe: audio-controller@11050000 {
++			compatible = "mediatek,mt6878-afe";
++			reg = <0 0x11050000 0 0x9000>;
++			interrupts = <GIC_SPI 392 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
++				 <&topckgen CLK_TOP_AUDIO_H_SEL>,
++				 <&pericfg_ao CLK_PERAOP_AUDIO0>,
++				 <&pericfg_ao CLK_PERAOP_AUDIO1>,
++				 <&pericfg_ao CLK_PERAOP_AUDIO2>,
++				 <&topckgen CLK_TOP_AUD_2_SEL>,
++				 <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
++			clock-names = "intbus", "h", "slv", "mst", "intbus-peri",
++				      "apll2", "engen2";
++			assigned-clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>,
++					  <&topckgen CLK_TOP_AUDIO_H_SEL>,
++					  <&topckgen CLK_TOP_AUD_2_SEL>,
++					  <&topckgen CLK_TOP_AUD_ENGEN2_SEL>;
++			assigned-clock-parents = <&topckgen CLK_TOP_TCK_26M_MX9>,
++						 <&topckgen CLK_TOP_TCK_26M_MX9>,
++						 <&topckgen CLK_TOP_APLL2>,
++						 <&topckgen CLK_TOP_APLL2_D4>;
++			power-domains = <&spm MT6878_POWER_DOMAIN_AUDIO>;
++			mediatek,topckgen = <&topckgen>;
 +			status = "disabled";
 +		};
 +
@@ -705,18 +1623,75 @@ index 000000000..f62179a0a
 +			#size-cells = <0>;
 +			status = "disabled";
 +		};
++
++		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
++		consys: consys@18000000 {
++			compatible = "mediatek,mt6878-consys";
++			reg = <0 0x18000000 0 0x700000>, <0 0x18800000 0 0x30000>;
++			power-domains = <&spm MT6878_POWER_DOMAIN_CONN>;
++			mediatek,topckgen = <&topckgen>;
++			#reset-cells = <1>;
++			#address-cells = <2>;
++			#size-cells = <2>;
++			ranges;
++			status = "disabled";
++
++			/* an MT7921 core; it reaches only the memory the bootloader opened for it */
++			consys_wifi: wifi@18000000 {
++				compatible = "mediatek,mt6878-wmac";
++				reg = <0 0x18000000 0 0x700000>;
++				interrupts = <GIC_SPI 484 IRQ_TYPE_LEVEL_HIGH 0>;
++				resets = <&consys MT6878_CONSYS_RST_WIFI>;
++				reset-names = "consys";
++			};
++
++			/* the doorbells (the data goes through the firmware's memory), then voice */
++			consys_bt: bluetooth@1803f000 {
++				compatible = "mediatek,mt6878-bluetooth";
++				reg = <0 0x1803f000 0 0x100>, <0 0x18830000 0 0x2000>,
++				      <0 0x18840000 0 0x20000>;
++				interrupts = <GIC_SPI 693 IRQ_TYPE_LEVEL_HIGH 0>,
++					     <GIC_SPI 130 IRQ_TYPE_LEVEL_HIGH 0>;
++				resets = <&consys MT6878_CONSYS_RST_BT>;
++			};
++		};
++
++		scpsys: syscon@1c001000 {
++			compatible = "mediatek,mt6878-scpsys", "syscon", "simple-mfd";
++			reg = <0 0x1c001000 0 0x1000>;
++
++			spm: power-controller {
++				compatible = "mediatek,mt6878-power-controller";
++				access-controllers = <&infracfg_ao>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				#power-domain-cells = <1>;
++
++				power-domain@0 {
++					reg = <MT6878_POWER_DOMAIN_CONN>;
++					#power-domain-cells = <0>;
++				};
++
++				power-domain@1 {
++					reg = <MT6878_POWER_DOMAIN_AUDIO>;
++					clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
++					clock-names = "audio";
++					#power-domain-cells = <0>;
++				};
++			};
++		};
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi b/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi
 new file mode 100644
-index 000000000..18a1a5a6c
+index 000000000..f01812a80
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-aw88261-speaker.dtsi
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,103 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * CMF Phone 1 (Tetris): speaker amplifier on I2C6, for the mainline aw88261 driver
-+ * (sound/soc/codecs/aw88261.c). No port is needed: the chip the vendor tree calls
++ * CMF Phone 1 (Tetris): the sound card, and its speaker amplifier on I2C6, for the mainline
++ * aw88261 driver (sound/soc/codecs/aw88261.c). No port is needed: the chip the vendor tree calls
 + * "awinic,aw882xx_smartpa" answers with chip id 0x2113 (AW88261_CHIP_ID).
 + *
 + * firmware-name points at the vendor's ACF file, which passes mainline's checks and has a
@@ -724,18 +1699,96 @@ index 000000000..18a1a5a6c
 + * mainline/tests/check_aw88261_acf.py. Copy it from /vendor/firmware to /lib/firmware.
 + *
 + * The vendor node has no reset pin and no supply; its irq-gpio (GPIO 41) is not used by
-+ * the mainline driver. The DAI is linked into the sound card of the MT6878 AFE, which has
-+ * no mainline driver yet.
++ * the mainline driver. The amplifier hangs on I2S port 4 of the MT6878's audio front end;
++ * headphones, earpiece and microphones on the codec of the MT6369 PMIC (tetris-pmic.dtsi).
 + */
 +
 +&i2c6 {
-+	speaker-amp@34 {
++	speaker_amp: speaker-amp@34 {
 +		compatible = "awinic,aw88261";
 +		reg = <0x34>;
 +		#sound-dai-cells = <0>;
 +		firmware-name = "aw882xx_acf.bin";
 +		awinic,audio-channel = <0>;
 +		sound-name-prefix = "Speaker";
++	};
++};
++
++&afe {
++	pinctrl-names = "default", "sleep";
++	pinctrl-0 = <&i2s4_pins>, <&mtkaif_pins>;
++	pinctrl-1 = <&i2s4_sleep_pins>, <&mtkaif_sleep_pins>;
++	status = "okay";
++};
++
++&pio {
++	/* function 2: I2SIN4 bit clock, frame clock and data, I2SOUT4 data */
++	i2s4_pins: i2s4-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(42) | 2)>, <(MTK_PIN_NO(43) | 2)>,
++				 <(MTK_PIN_NO(45) | 2)>, <(MTK_PIN_NO(44) | 2)>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	i2s4_sleep_pins: i2s4-sleep-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(42) | 0)>, <(MTK_PIN_NO(43) | 0)>,
++				 <(MTK_PIN_NO(45) | 0)>, <(MTK_PIN_NO(44) | 0)>;
++			input-enable;
++			bias-pull-down;
++		};
++	};
++
++	/* function 1: clock and data to the MT6369, two data lines from it */
++	mtkaif_pins: mtkaif-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(164) | 1)>, <(MTK_PIN_NO(166) | 1)>,
++				 <(MTK_PIN_NO(170) | 1)>, <(MTK_PIN_NO(171) | 1)>;
++			input-schmitt-enable;
++			bias-disable;
++		};
++	};
++
++	mtkaif_sleep_pins: mtkaif-sleep-pins {
++		pins {
++			pinmux = <(MTK_PIN_NO(164) | 0)>, <(MTK_PIN_NO(166) | 0)>,
++				 <(MTK_PIN_NO(170) | 0)>, <(MTK_PIN_NO(171) | 0)>;
++			input-enable;
++			bias-disable;
++		};
++	};
++};
++
++/ {
++	sound {
++		compatible = "mediatek,mt6878-sound";
++		model = "CMF Phone 1";
++		mediatek,platform = <&afe>;
++		audio-routing = "Loudspeaker", "Speaker DAC Output",
++				"Headphone", "HPOUT",
++				"Earpiece", "RCVOUT",
++				"AIN0", "Microphone",
++				"AIN1", "Headset Microphone";
++
++		dai-link-0 {
++			link-name = "I2SOUT4";
++			dai-format = "i2s";
++			mediatek,clk-provider = "cpu";
++
++			codec {
++				sound-dai = <&speaker_amp>;
++			};
++		};
++
++		dai-link-1 {
++			link-name = "ADDA";
++
++			codec {
++				sound-dai = <&mt6369_codec>;
++			};
++		};
 +	};
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi b/arch/arm64/boot/dts/mediatek/tetris-ft3519-touch.dtsi
@@ -981,16 +2034,18 @@ index 000000000..72e9a92f5
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
 new file mode 100644
-index 000000000..d47b9930e
+index 000000000..6c52af14d
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-pmic.dtsi
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,128 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * CMF Phone 1 (Tetris): the MT6363 (main) and MT6369 (second) PMICs on SPMI, slave IDs 4
-+ * and 5 as in the vendor device tree. Only the regulators our devices use are described;
++ * and 5 as in the vendor device tree, and the MT6685 clock chip with
++ * the real-time clock (ID 9). Only the regulators our devices use are described;
 + * the others are registered without constraints and stay as the bootloader left them.
 + */
++#include <dt-bindings/clock/mediatek,mt6685-clk.h>
 +#include <dt-bindings/spmi/spmi.h>
 +
 +&spmi {
@@ -999,23 +2054,71 @@ index 000000000..d47b9930e
 +	mt6363: pmic@4 {
 +		compatible = "mediatek,mt6363";
 +		reg = <0x4 SPMI_USID>;
++		interrupts = <0x4 0 IRQ_TYPE_LEVEL_HIGH>;
 +		interrupt-controller;
 +		#interrupt-cells = <3>;
 +		#address-cells = <1>;
 +		#size-cells = <0>;
 +
++		keys {
++			compatible = "mediatek,mt6363-keys";
++			interrupts = <0x4 48 IRQ_TYPE_LEVEL_HIGH>, <0x4 49 IRQ_TYPE_LEVEL_HIGH>,
++				     <0x4 51 IRQ_TYPE_LEVEL_HIGH>, <0x4 52 IRQ_TYPE_LEVEL_HIGH>;
++			interrupt-names = "powerkey", "homekey", "powerkey_r", "homekey_r";
++
++			power-key {
++				linux,keycodes = <KEY_POWER>;
++				wakeup-source;
++			};
++
++			/* the PMIC's second key input */
++			home-key {
++				linux,keycodes = <KEY_VOLUMEUP>;
++			};
++		};
++
 +		/* register offsets in the driver are relative to 0x30 */
 +		mt6363_regulators: regulators@30 {
 +			compatible = "mediatek,mt6363-regulator";
 +			reg = <0x30>;
++
++			/*
++			 * UFS: core supply (3.0 V) and I/O supply (also the pad supply of some
++			 * GPIOs). On for good and without voltage limits, so nothing but the
++			 * bootloader's setting and calibration is ever written.
++			 */
++			mt6363_vemc: vemc {
++				regulator-name = "vemc";
++				regulator-always-on;
++			};
++
++			mt6363_vufs18: vufs18 {
++				regulator-name = "vufs18";
++				regulator-always-on;
++			};
++
++			/* radio chip MT6631: I/O; no limits, it keeps the calibrated 1.82 V */
++			mt6363_vrfio18: vrf-io18 {
++				regulator-name = "vrfio18";
++			};
 +		};
 +	};
 +
 +	mt6369: pmic@5 {
 +		compatible = "mediatek,mt6369";
 +		reg = <0x5 SPMI_USID>;
++		interrupts = <0x5 0 IRQ_TYPE_LEVEL_HIGH>;
 +		interrupt-controller;
 +		#interrupt-cells = <3>;
++
++		/* headphones, earpiece and microphones */
++		mt6369_codec: codec {
++			compatible = "mediatek,mt6369-codec";
++			clocks = <&mt6685_clk MT6685_CLK_XO_BBCK5>;
++			clock-names = "dcxo";
++			vaud28-supply = <&mt6369_vaud28>;
++			#sound-dai-cells = <0>;
++		};
 +
 +		regulators {
 +			compatible = "mediatek,mt6369-regulator";
@@ -1026,6 +2129,40 @@ index 000000000..d47b9930e
 +				regulator-min-microvolt = <3000000>;
 +				regulator-max-microvolt = <3000000>;
 +			};
++
++			/* radio chip MT6631: Wi-Fi/Bluetooth and FM/GNSS */
++			mt6369_vcn33_1: vcn33-1 {
++				regulator-name = "vcn33-1";
++				regulator-min-microvolt = <3300000>;
++				regulator-max-microvolt = <3300000>;
++			};
++
++			mt6369_vcn33_2: vcn33-2 {
++				regulator-name = "vcn33-2";
++				regulator-min-microvolt = <2800000>;
++				regulator-max-microvolt = <2800000>;
++			};
++
++			/* the codec; no limits, it keeps the calibrated 2.8 V */
++			mt6369_vaud28: vaud28 {
++				regulator-name = "vaud28";
++			};
++		};
++	};
++
++	pmic@9 {
++		compatible = "mediatek,mt6685";
++		reg = <0x9 SPMI_USID>;
++
++		mt6685_clk: clock-controller {
++			compatible = "mediatek,mt6685-clk";
++			clocks = <&clk26m>;
++			#clock-cells = <1>;
++		};
++
++		rtc {
++			compatible = "mediatek,mt6685-rtc";
++			interrupts = <0x9 0 IRQ_TYPE_LEVEL_HIGH>;
 +		};
 +	};
 +};
@@ -1054,10 +2191,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..c0750f7f7
+index 000000000..951ac44f0
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,109 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -1090,6 +2227,12 @@ index 000000000..c0750f7f7
 +CONFIG_LEDS_LM3644=m
 +CONFIG_TYPEC_MUX_FSA4480=m
 +CONFIG_SND_SOC_AW88261=m
++CONFIG_MFD_MT6685=y
++CONFIG_COMMON_CLK_MT6685=y
++CONFIG_RTC_DRV_MT6685=y
++CONFIG_SND_SOC_MT6369=m
++CONFIG_SND_SOC_MT6878=m
++CONFIG_SND_SOC_MT6878_CARD=m
 +# boot log across reboots: the bootloader passes ramoops.mem_address etc. on the command line
 +CONFIG_PSTORE=y
 +CONFIG_PSTORE_RAM=y
@@ -1115,3 +2258,49 @@ index 000000000..c0750f7f7
 +CONFIG_MFD_MTK_SPMI_PMIC=y
 +CONFIG_REGULATOR_MT6363=y
 +CONFIG_REGULATOR_MT6369=y
++# test boots of the Arch system with all changes in RAM
++CONFIG_OVERLAY_FS=y
++CONFIG_ZSMALLOC=y
++CONFIG_ZRAM=y
++CONFIG_ZRAM_BACKEND_ZSTD=y
++CONFIG_ZRAM_BACKEND_LZ4=y
++# a console font one can read on the 1080x2400 display
++CONFIG_FONTS=y
++CONFIG_FONT_8x16=y
++CONFIG_FONT_TER16x32=y
++# CPU clocks (MCUPM firmware), thermal sensors with their calibration data, keys
++CONFIG_ARM_MEDIATEK_CPUFREQ_HW=y
++CONFIG_NVMEM_RMEM=y
++CONFIG_MTK_THERMAL=y
++CONFIG_MTK_MT6878_THERMAL=y
++CONFIG_KEYBOARD_GPIO=y
++CONFIG_KEYBOARD_MTK_PMIC=y
++# GPU: its firmware's mailbox and power controller; panthor is a module (needs its firmware)
++CONFIG_MTK_GPUEB_MBOX=y
++CONFIG_MTK_MFG_PM_DOMAIN=y
++CONFIG_DRM_PANTHOR=m
++# Wi-Fi: the MT7921 core in the SoC (modules) and the radio subsystem around it
++CONFIG_MTK_MT6878_CONSYS=m
++CONFIG_MT7921E=m
++CONFIG_MT7921_SOC=y
++CONFIG_DMA_RESTRICTED_POOL=y
++# Bluetooth: the core in the same subsystem (module), with LE and what BlueZ and PipeWire use
++CONFIG_BT=m
++CONFIG_BT_LE=y
++CONFIG_BT_RFCOMM=m
++CONFIG_BT_RFCOMM_TTY=y
++CONFIG_BT_BNEP=m
++CONFIG_BT_HIDP=m
++CONFIG_BT_MT6878=m
++CONFIG_UHID=m
++# suspend tests without sleeping (/sys/power/pm_test)
++CONFIG_PM_DEBUG=y
++# hotspot: NetworkManager shares the connection with nftables rules
++CONFIG_NF_TABLES=m
++CONFIG_NF_TABLES_INET=y
++CONFIG_NF_TABLES_IPV4=y
++CONFIG_NF_TABLES_IPV6=y
++CONFIG_NFT_CT=m
++CONFIG_NFT_MASQ=m
++CONFIG_NFT_NAT=m
++CONFIG_NFT_REJECT=m

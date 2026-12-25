@@ -252,7 +252,7 @@ static const struct mtk_gate ufsao_clks[] = {
 	GATE_UFSAO(CLK_UFSAO_UNIPRO_RX_SYM1, "ufsao_unipro_rx_sym1", "top_f26m_ck", 2),
 	GATE_UFSAO(CLK_UFSAO_UNIPRO_SYS, "ufsao_unipro_sys", "top_ufs_ck", 3),
 	GATE_UFSAO(CLK_UFSAO_UNIPRO_SAP_CFG, "ufsao_unipro_sap_cfg", "top_f26m_ck", 8),
-	GATE_UFSAO(CLK_UFSAO_PHY_TOP_AHB_S_BUS, "ufsao_phy_ahb_s_bus", "hf_fufs_faxi_ck", 9),
+	GATE_UFSAO(CLK_UFSAO_PHY_TOP_AHB_S_BUS, "ufsao_phy_ahb_s_bus", "top_axi_ufs_ck", 9),
 };
 
 static const struct mtk_clk_desc ufsao_desc = {
@@ -272,13 +272,23 @@ static const struct mtk_gate_regs ufspdn_cg_regs = {
 static const struct mtk_gate ufspdn_clks[] = {
 	GATE_UFSPDN(CLK_UFSPDN_UFSHCI, "ufspdn_UFSHCI", "top_ufs_ck", 0),
 	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AES, "ufspdn_ufshci_aes", "top_aes_ufsfde_ck", 1),
-	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AHB, "ufspdn_UFSHCI_ahb", "hf_fufs_faxi_ck", 3),
-	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AXI, "ufspdn_UFSHCI_axi", "hf_fufs_fmem_sub_ck", 5),
+	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AHB, "ufspdn_UFSHCI_ahb", "top_axi_ufs_ck", 3),
+	GATE_UFSPDN(CLK_UFSPDN_UFSHCI_AXI, "ufspdn_UFSHCI_axi", "top_mem_sub_ufs_ck", 5),
+};
+
+/* bit 0: UniPro, 1: crypto, 2: UFSHCI */
+static u16 ufspdn_rst_ofs[] = { 0x48 };
+
+static const struct mtk_clk_rst_desc ufspdn_rst_desc = {
+	.version = MTK_RST_SET_CLR,
+	.rst_bank_ofs = ufspdn_rst_ofs,
+	.rst_bank_nr = ARRAY_SIZE(ufspdn_rst_ofs),
 };
 
 static const struct mtk_clk_desc ufspdn_desc = {
 	.clks = ufspdn_clks,
 	.num_clks = ARRAY_SIZE(ufspdn_clks),
+	.rst_desc = &ufspdn_rst_desc,
 };
 
 static const struct of_device_id of_match_clk_mt6878_peri[] = {

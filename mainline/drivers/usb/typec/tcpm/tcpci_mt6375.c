@@ -246,7 +246,7 @@ static void mt6375_tcpc_poll(struct work_struct *work)
 	dev_info(priv->dev, "alert %02x%02x role %02x cc %02x power %02x tcpc_ctrl %02x vendor %*ph\n",
 		 alert_h, alert_l, role, cc, pwr, cmd, (int)sizeof(vint), vint);
 	if (++priv->poll_count < 30)
-		schedule_delayed_work(&priv->poll_work, 2 * HZ);
+		queue_delayed_work(system_freezable_wq, &priv->poll_work, 2 * HZ);
 }
 
 static int mt6375_tcpc_check_ids(struct mt6375_tcpc *priv)
@@ -349,7 +349,7 @@ static int mt6375_tcpc_probe(struct platform_device *pdev)
 		ret = devm_delayed_work_autocancel(dev, &priv->poll_work, mt6375_tcpc_poll);
 		if (ret)
 			return ret;
-		schedule_delayed_work(&priv->poll_work, HZ);
+		queue_delayed_work(system_freezable_wq, &priv->poll_work, HZ);
 	}
 
 	device_init_wakeup(dev, true);
