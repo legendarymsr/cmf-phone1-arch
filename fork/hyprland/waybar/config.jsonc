@@ -1,0 +1,87 @@
+// Waybar for the CMF Phone 1 on Hyprland (mainline 7.3).
+// The screen is 1080 px wide at scale 2.5 = 432 logical px, so: one compact status bar
+// on top and one thumb-friendly dock at the bottom.
+[
+  {
+    "name": "top",
+    "layer": "top",
+    "position": "top",
+    "height": 34,
+    "spacing": 4,
+    "modules-left": ["clock"],
+    "modules-center": ["network"],
+    "modules-right": ["wireplumber", "battery", "custom/power"],
+
+    "clock": {
+      "format": "{:L%H:%M}",
+      "format-alt": "{:L%a %d %b}",
+      "tooltip-format": "<big>{:L%A %d %B %Y}</big>\n<tt>{calendar}</tt>"
+    },
+    "network": {
+      "format-wifi": "󰤨 {essid}",
+      "format-ethernet": "󰈀 USB",
+      "format-disconnected": "󰤭 offline",
+      "format-disabled": "󰤭 off",
+      "tooltip-format-wifi": "{essid} {signalStrength}%\n{ipaddr}",
+      "max-length": 18
+    },
+    "wireplumber": {
+      "format": "{icon} {volume}%",
+      "format-muted": "󰝟 muted",
+      "format-icons": ["󰕿", "󰖀", "󰕾"],
+      "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+      "on-click-right": "tetris-toggle-osk"
+    },
+    "battery": {
+      "states": { "warning": 30, "critical": 15 },
+      "format": "{icon} {capacity}%",
+      "format-charging": "󰂄 {capacity}%",
+      "format-plugged": "󰚥 {capacity}%",
+      "format-icons": ["󰁺", "󰁻", "󰁼", "󰁽", "󰁾", "󰁿", "󰂀", "󰂁", "󰂂", "󰁹"],
+      "tooltip-format": "{capacity}% {timeTo}",
+      "interval": 10
+    },
+    "custom/power": {
+      "format": "⏻",
+      "tooltip-format": "Power menu",
+      "on-click": "tetris-power-menu"
+    }
+  },
+  {
+    "name": "dock",
+    "layer": "top",
+    "position": "bottom",
+    "height": 64,
+    "spacing": 0,
+    "modules-left": ["custom/apps", "custom/term", "custom/osk"],
+    "modules-center": ["hyprland/workspaces"],
+    "modules-right": ["custom/close"],
+
+    "custom/apps": {
+      "format": "󰀻\nApps",
+      "tooltip": false,
+      "on-click": "fuzzel"
+    },
+    "custom/term": {
+      "format": "󰆍\nTerm",
+      "tooltip": false,
+      "on-click": "alacritty"
+    },
+    "custom/osk": {
+      "format": "󰌌\nKeys",
+      "tooltip": false,
+      "on-click": "tetris-toggle-osk"
+    },
+    "hyprland/workspaces": {
+      "format": "{name}",
+      "disable-scroll": true,
+      "all-outputs": true,
+      "persistent-workspaces": { "*": [1, 2, 3, 4] }
+    },
+    "custom/close": {
+      "format": "󰅖\nClose",
+      "tooltip": false,
+      "on-click": "hyprctl dispatch 'hl.dsp.window.close()'"
+    }
+  }
+]

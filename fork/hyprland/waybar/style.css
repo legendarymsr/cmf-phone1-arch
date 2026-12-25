@@ -1,0 +1,166 @@
+/* Tokyo Night Waybar for the CMF Phone 1 (432 logical px wide at scale 2.5) */
+
+* {
+    font-family: "JetBrainsMono Nerd Font", "Symbols Nerd Font", "Noto Sans", sans-serif;
+    font-size: 15px;
+    border: none;
+    border-radius: 0;
+    min-height: 0;
+}
+
+window#waybar {
+    background: #1a1b26;
+    color: #c0caf5;
+}
+
+window#waybar.top {
+    border-bottom: 1px solid #24283b;
+}
+
+window#waybar.bottom {
+    background: #1a1b26;
+    border-top: 1px solid #24283b;
+}
+
+/* ---------- top status bar ---------- */
+
+#clock,
+#network,
+#wireplumber,
+#battery,
+#custom-power {
+    padding: 0 8px;
+    margin: 3px 2px;
+    border-radius: 8px;
+    color: #c0caf5;
+}
+
+#clock {
+    color: #7aa2f7;
+    font-weight: bold;
+}
+
+#network {
+    color: #7dcfff;
+}
+
+#network.disconnected,
+#network.disabled {
+    color: #565f89;
+}
+
+#wireplumber {
+    color: #bb9af7;
+}
+
+#wireplumber.muted {
+    color: #565f89;
+}
+
+#battery {
+    color: #9ece6a;
+}
+
+#battery.charging,
+#battery.plugged {
+    color: #7dcfff;
+}
+
+#battery.warning:not(.charging) {
+    color: #e0af68;
+}
+
+#battery.critical:not(.charging) {
+    color: #f7768e;
+}
+
+#custom-power {
+    color: #f7768e;
+    font-size: 18px;
+    padding: 0 12px;
+}
+
+#custom-power:active {
+    background: #24283b;
+}
+
+/* ---------- bottom touch dock ---------- */
+
+#custom-apps,
+#custom-term,
+#custom-osk,
+#custom-close {
+    min-width: 58px;
+    padding: 4px 6px;
+    margin: 5px 3px;
+    border-radius: 12px;
+    background: #24283b;
+    color: #c0caf5;
+    font-size: 14px;
+}
+
+#custom-apps {
+    color: #7aa2f7;
+}
+
+#custom-term {
+    color: #9ece6a;
+}
+
+#custom-osk {
+    color: #bb9af7;
+}
+
+#custom-close {
+    color: #f7768e;
+}
+
+#custom-apps:active,
+#custom-term:active,
+#custom-osk:active,
+#custom-close:active {
+    background: #414868;
+}
+
+#workspaces {
+    margin: 5px 2px;
+    padding: 0 2px;
+    border-radius: 12px;
+    background: #1a1b26;
+}
+
+#workspaces button {
+    min-width: 40px;
+    padding: 0 4px;
+    margin: 0 2px;
+    border-radius: 10px;
+    background: #24283b;
+    color: #a9b1d6;
+    font-size: 17px;
+    font-weight: bold;
+}
+
+#workspaces button.empty {
+    color: #565f89;
+}
+
+#workspaces button.active {
+    background: #7aa2f7;
+    color: #1a1b26;
+}
+
+#workspaces button.urgent {
+    background: #e0af68;
+    color: #1a1b26;
+}
+
+#workspaces button:active {
+    background: #414868;
+}
+
+tooltip {
+    background: #24283b;
+    border: 1px solid #7aa2f7;
+    border-radius: 8px;
+    color: #c0caf5;
+}

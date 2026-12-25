@@ -33,9 +33,17 @@ fork/
 ├── mainline-charging/
 │   ├── README.md              mainline 7.3 charging additions and how to test them on slot b
 │   └── mainline-charging.patch
-└── kernel-switch/
-    ├── README.md              on-device switch between kernel 6.1 and mainline 7.3
-    └── tetris-kernel.sh       build, back up and switch boot_b/vendor_boot_b from Arch on the phone
+├── kernel-switch/
+│   ├── README.md              on-device switch between kernel 6.1 and mainline 7.3
+│   └── tetris-kernel.sh       build, back up and switch boot_b/vendor_boot_b from Arch on the phone
+└── hyprland/
+    ├── README.md              mobile Tokyo Night Hyprland for mainline 7.3
+    ├── install.sh             install (with backups) / --uninstall
+    ├── hyprland.lua           Hyprland Lua config (portrait, touch, Tokyo Night)
+    ├── waybar/                top status bar + bottom touch dock
+    ├── fuzzel/, mako/         launcher and notifications
+    ├── scripts/               on-screen keyboard toggle, power menu, session start
+    └── systemd/               cmf-hyprland-73.service + tetris-phosh.service 6.1-only drop-in
 ```
 
 | File | What it does |
@@ -49,6 +57,7 @@ fork/
 | [`kernelsu/`](#kernelsu) | KernelSU/Magisk module that installs the `cmf-arch-install` helper on a rooted Android host |
 | [`mainline-charging/`](mainline-charging/) | Mainline 7.3 charging: MT6375 HK AUXADC, battery temperature, charger VBUS/IBUS, SC8541 charge pump |
 | [`kernel-switch/`](kernel-switch/) | Switch between kernel 6.1 and mainline 7.3 from Arch on the phone, without a laptop or USB fastboot |
+| [`hyprland/`](hyprland/) | Mobile Tokyo Night Hyprland (Lua config) that starts on mainline 7.3 instead of nothing-de; 6.1 keeps nothing-de |
 | [U-Boot → fastboot, OTG flashing, slot switching](#u-boot--fastboot-phone-to-phone-otg-flashing-and-slot-switching) | Getting from postmarketOS/U-Boot to stock fastboot and switching between Nothing OS (slot a) and Arch (slot b) |
 
 Get the folder onto the phone:
