@@ -23,7 +23,7 @@
     {
       "type": "command",
       "key": "GPU",
-      "text": "awk '{printf \"ARM %s MC%s (%s)\", $1, $2, $4}' /sys/class/misc/mali0/device/gpuinfo"
+      "text": "if [ -r /sys/class/misc/mali0/device/gpuinfo ]; then awk '{printf \"ARM %s MC%s (%s)\", $1, $2, $4}' /sys/class/misc/mali0/device/gpuinfo; elif [ -d /sys/module/panthor ]; then echo 'ARM Mali-G615 MC2 (panthor)'; else echo 'Unknown'; fi"
     },
     "memory",
     "swap",
