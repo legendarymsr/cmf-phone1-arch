@@ -78,7 +78,8 @@ install -Dm644 "$OUT/vendor-extract/vendor/firmware/aw882xx_acf.bin" "$I/lib/fir
 "$CLANG" --target=aarch64-linux-gnu -O2 -static -nostdlib -ffreestanding -fno-stack-protector \
     -fuse-ld=lld -o "$I/bin/mmio" "$R/initramfs/tools/mmio.c"
 for m in mt6375-adc mt6375-charger mt6375-gauge tcpci_mt6375 focaltech-ft3519 rt6010-haptic \
-         leds-lm3644 fsa4480 snd-soc-aw88261 snd-soc-mt6369 mt6878-afe-pcm mt6878-card panthor; do
+         leds-lm3644 fsa4480 snd-soc-aw88261 snd-soc-mt6369 mt6878-afe-pcm mt6878-card panthor \
+         mtk-mmsys clk-mt6878-mm mtk-mutex phy-mtk-mipi-dsi-drv panel-samsung-s6e8fc3x02 mediatek-drm; do
     modprobe -d "$S" -S "$KVER" --show-depends "$m" | awk '$1 == "insmod" { print $2 }'
 done | sort -u | while read -r ko; do
     rel=${ko#"$S/lib/modules/$KVER/"}

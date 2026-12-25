@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..b7a48597b
+index 000000000..71521033a
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,295 @@
+@@ -0,0 +1,371 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -49,6 +49,8 @@ index 000000000..b7a48597b
 +	compatible = "nothing,tetris", "mediatek,mt6878";
 +
 +	aliases {
++		ovl-2l0 = &ovl0_2l;
++		ovl-2l1 = &ovl1_2l;
 +		serial0 = &uart0;
 +	};
 +
@@ -71,6 +73,10 @@ index 000000000..b7a48597b
 +			height = <2400>;
 +			stride = <(1088 * 4)>;
 +			format = "a8r8g8b8";
++			/* what the display driver takes over */
++			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
++			vddio-supply = <&panel_vddio>;
++			vci-supply = <&panel_vci>;
 +		};
 +	};
 +
@@ -163,6 +169,28 @@ index 000000000..b7a48597b
 +		regulator-always-on;
 +	};
 +
++	panel_vddio: regulator-panel-vddio {
++		compatible = "regulator-fixed";
++		regulator-name = "panel-vddio";
++		regulator-min-microvolt = <1800000>;
++		regulator-max-microvolt = <1800000>;
++		gpio = <&pio 153 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-boot-on;
++		startup-delay-us = <1000>;
++	};
++
++	panel_vci: regulator-panel-vci {
++		compatible = "regulator-fixed";
++		regulator-name = "panel-vci";
++		regulator-min-microvolt = <3000000>;
++		regulator-max-microvolt = <3000000>;
++		gpio = <&pio 154 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++		regulator-boot-on;
++		startup-delay-us = <1000>;
++	};
++
 +	/* volume down is a GPIO, power and volume up are on the PMIC (tetris-pmic.dtsi) */
 +	gpio-keys {
 +		compatible = "gpio-keys";
@@ -183,6 +211,34 @@ index 000000000..b7a48597b
 +		device_type = "memory";
 +		reg = <0 0x40000000 0 0x40000000>;
 +	};
++};
++
++&dsi0 {
++	status = "okay";
++
++	panel@0 {
++		compatible = "nothing,tetris-panel", "samsung,s6e8fc3x02";
++		reg = <0>;
++		reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;
++		vddio-supply = <&panel_vddio>;
++		vci-supply = <&panel_vci>;
++
++		port {
++			panel_in: endpoint {
++				remote-endpoint = <&dsi0_out>;
++			};
++		};
++	};
++
++	port {
++		dsi0_out: endpoint {
++			remote-endpoint = <&panel_in>;
++		};
++	};
++};
++
++&dsc0 {
++	status = "okay";
 +};
 +
 +&gpu {
@@ -310,6 +366,26 @@ index 000000000..b7a48597b
 +			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 +		};
 +	};
++};
++
++&mipi_tx0 {
++	status = "okay";
++};
++
++&mmsys {
++	status = "okay";
++};
++
++&mutex {
++	status = "okay";
++};
++
++&ovl0_2l {
++	status = "okay";
++};
++
++&ovl1_2l {
++	status = "okay";
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-thermal.dtsi b/arch/arm64/boot/dts/mediatek/mt6878-thermal.dtsi
 new file mode 100644
@@ -843,10 +919,10 @@ index 000000000..8172e80de
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878.dtsi b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
 new file mode 100644
-index 000000000..e575ecd0c
+index 000000000..c859ada17
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878.dtsi
-@@ -0,0 +1,835 @@
+@@ -0,0 +1,913 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * MediaTek MT6878 (Dimensity 7300): the parts mainline Linux 7.3 can drive, for the
@@ -1449,6 +1525,16 @@ index 000000000..e575ecd0c
 +			};
 +		};
 +
++		mipi_tx0: dsi-phy@11e50000 {
++			compatible = "mediatek,mt6878-mipi-tx";
++			reg = <0 0x11e50000 0 0x1000>;
++			clocks = <&clk26m>;
++			clock-output-names = "mipi_tx0_pll";
++			#clock-cells = <0>;
++			#phy-cells = <0>;
++			status = "disabled";
++		};
++
 +		xsphy: xs-phy@11f40000 {
 +			compatible = "mediatek,mt6878-xsphy", "mediatek,xsphy";
 +			#address-cells = <1>;
@@ -1625,6 +1711,67 @@ index 000000000..e575ecd0c
 +		};
 +
 +		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
++		/*
++		 * The display: overlays -> compressor -> DSI. The picture quality blocks between
++		 * them, which the bootloader uses, are left out. The overlays read physical
++		 * addresses, the IOMMU in front of them is off. All of it is in one power domain,
++		 * which the clocks of the mmsys keep on.
++		 */
++		mmsys: syscon@14000000 {
++			compatible = "mediatek,mt6878-mmsys", "syscon";
++			reg = <0 0x14000000 0 0x1000>;
++			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
++			#clock-cells = <1>;
++			status = "disabled";
++		};
++
++		mutex: mutex@14001000 {
++			compatible = "mediatek,mt6878-disp-mutex";
++			reg = <0 0x14001000 0 0x1000>;
++			interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
++			status = "disabled";
++		};
++
++		ovl0_2l: ovl@14002000 {
++			compatible = "mediatek,mt6878-disp-ovl-2l";
++			reg = <0 0x14002000 0 0x1000>;
++			interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
++			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
++			status = "disabled";
++		};
++
++		ovl1_2l: ovl@14003000 {
++			compatible = "mediatek,mt6878-disp-ovl-2l";
++			reg = <0 0x14003000 0 0x1000>;
++			interrupts = <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&mmsys CLK_MM_DISP_OVL1_2L>;
++			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
++			status = "disabled";
++		};
++
++		dsc0: dsc@14019000 {
++			compatible = "mediatek,mt6878-disp-dsc";
++			reg = <0 0x14019000 0 0x1000>;
++			interrupts = <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&mmsys CLK_MM_DISP_DSC_WRAP0>;
++			status = "disabled";
++		};
++
++		dsi0: dsi@1401a000 {
++			compatible = "mediatek,mt6878-dsi";
++			reg = <0 0x1401a000 0 0x1000>;
++			interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;
++			clocks = <&mmsys CLK_MM_DISP_DSI0>, <&mmsys CLK_MM_DSI0>, <&mipi_tx0>;
++			clock-names = "engine", "digital", "hs";
++			phys = <&mipi_tx0>;
++			phy-names = "dphy";
++			#address-cells = <1>;
++			#size-cells = <0>;
++			status = "disabled";
++		};
++
 +		consys: consys@18000000 {
 +			compatible = "mediatek,mt6878-consys";
 +			reg = <0 0x18000000 0 0x700000>, <0 0x18800000 0 0x30000>;
@@ -1676,6 +1823,13 @@ index 000000000..e575ecd0c
 +					reg = <MT6878_POWER_DOMAIN_AUDIO>;
 +					clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
 +					clock-names = "audio";
++					#power-domain-cells = <0>;
++				};
++
++				power-domain@2 {
++					reg = <MT6878_POWER_DOMAIN_DISP>;
++					clocks = <&topckgen CLK_TOP_DISP0>;
++					clock-names = "disp";
 +					#power-domain-cells = <0>;
 +				};
 +			};
@@ -2191,10 +2345,10 @@ index 000000000..369e5c96b
 +};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..951ac44f0
+index 000000000..dbf8966d1
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,116 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -2304,3 +2458,10 @@ index 000000000..951ac44f0
 +CONFIG_NFT_MASQ=m
 +CONFIG_NFT_NAT=m
 +CONFIG_NFT_REJECT=m
++# display: compressor and panel of the CMF Phone 1; the framebuffers are contiguous (no IOMMU yet)
++CONFIG_MTK_MMSYS=m
++CONFIG_COMMON_CLK_MT6878_MMSYS=m
++CONFIG_PHY_MTK_MIPI_DSI=m
++CONFIG_DRM_MEDIATEK=m
++CONFIG_DRM_PANEL_SAMSUNG_S6E8FC3X02=m
++CONFIG_CMA_SIZE_MBYTES=128

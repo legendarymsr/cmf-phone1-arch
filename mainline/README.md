@@ -79,9 +79,11 @@ after two changes to mainline drivers that `apply-to-tree.sh` makes: phy-mtk-xsp
 bootloader's parked USB2 port, mtu3 supports `mediatek,force-vbus`. The preloader reads a non-zero
 NONRST_REG as the saved reset status, so the shim's mark made every reset of the 7.3 kernel an
 abnormal boot and LK booted it again; the init clears the mark, and since 11 Dec a test boot
-returns to fastboot by itself (a hang before the init still loops, TODO.md). What is missing for a useful boot: an MT6878 clock driver (the device tree uses
-fixed clocks and `clk_ignore_unused`), the PMIC regulators (MT6363/MT6369), UFS (storage) with
-its clocks and PHY, and the display path. The phone has no reachable UART.
+returns to fastboot by itself (a hang before the init still loops, TODO.md). Since then clocks, regulators,
+storage, GPU, Wi-Fi, Bluetooth, sound and the display have drivers too; TODO.md lists the runs. The
+phone has no reachable UART.
+
+Larger edits of existing kernel files are in `tree-patches/`, `apply-to-tree.sh` applies them last.
 
 ## What the RT6010 driver does
 

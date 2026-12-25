@@ -353,3 +353,10 @@ The GPU runs on mainline's `panthor`: its firmware (GPUEB) switches
 power and clocks, our tree adds the MT6878 to the two drivers that talk to it. Mesa supports the
 Mali-G615 from 26.3 on. simpledrm copies the GPU's frames with the CPU, so `apply-to-tree.sh` adds
 a cache sync there; without it parts of old frames can show.
+
+The display runs on mainline's `mediatek-drm`. `mainline/tree-patches/display.patch` adds the MT6878:
+two overlay blocks, the encoder for compressed video (DSC), the DSI and its PHY. The panel has a
+driver of its own (S6E8FC3X02, 60 and 120 Hz, brightness). The driver replaces simpledrm at boot; screen
+off stops the clocks and the PLL and saves about 0.6 W. The power domain of the display has to stay
+on for now: its reset locks the routes between the blocks, and only the secure world can open them
+again, through the command engine, which has no working set-up on mainline yet.

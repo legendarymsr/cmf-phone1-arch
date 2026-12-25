@@ -368,3 +368,11 @@ Die GPU läuft mit Mainlines `panthor`: Ihre Firmware (GPUEB) schaltet Strom und
 Takt, unser Baum ergänzt den MT6878 in den zwei Treibern, die mit ihr reden. Mesa unterstützt die
 Mali-G615 ab 26.3. simpledrm kopiert die Bilder der GPU mit der CPU, deshalb ergänzt
 `apply-to-tree.sh` dort einen Cache-Abgleich; ohne ihn können Reste alter Bilder erscheinen.
+
+Das Display läuft mit Mainlines `mediatek-drm`. `mainline/tree-patches/display.patch` ergänzt den
+MT6878: zwei Overlay-Blöcke, den Encoder für komprimiertes Video (DSC), das DSI und sein PHY. Das
+Panel hat einen eigenen Treiber (S6E8FC3X02, 60 und 120 Hz, Helligkeit). Der Treiber löst simpledrm
+beim Start ab; „Bildschirm aus“ hält Takte und PLL an und spart etwa 0,6 W. Die Power-Domain des
+Displays muss vorerst an bleiben: Ihr Reset sperrt die Verbindungen zwischen den Blöcken, und nur die
+sichere Welt kann sie wieder öffnen, über die Befehls-Engine, die unter Mainline noch nicht
+eingerichtet ist.

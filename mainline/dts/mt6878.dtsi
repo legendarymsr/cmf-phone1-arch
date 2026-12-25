@@ -600,6 +600,16 @@
 			};
 		};
 
+		mipi_tx0: dsi-phy@11e50000 {
+			compatible = "mediatek,mt6878-mipi-tx";
+			reg = <0 0x11e50000 0 0x1000>;
+			clocks = <&clk26m>;
+			clock-output-names = "mipi_tx0_pll";
+			#clock-cells = <0>;
+			#phy-cells = <0>;
+			status = "disabled";
+		};
+
 		xsphy: xs-phy@11f40000 {
 			compatible = "mediatek,mt6878-xsphy", "mediatek,xsphy";
 			#address-cells = <1>;
@@ -776,6 +786,67 @@
 		};
 
 		/* the radios: Wi-Fi, Bluetooth, GNSS, FM (digital part; the radio chip is separate) */
+		/*
+		 * The display: overlays -> compressor -> DSI. The picture quality blocks between
+		 * them, which the bootloader uses, are left out. The overlays read physical
+		 * addresses, the IOMMU in front of them is off. All of it is in one power domain,
+		 * which the clocks of the mmsys keep on.
+		 */
+		mmsys: syscon@14000000 {
+			compatible = "mediatek,mt6878-mmsys", "syscon";
+			reg = <0 0x14000000 0 0x1000>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			#clock-cells = <1>;
+			status = "disabled";
+		};
+
+		mutex: mutex@14001000 {
+			compatible = "mediatek,mt6878-disp-mutex";
+			reg = <0 0x14001000 0 0x1000>;
+			interrupts = <GIC_SPI 303 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys CLK_MM_DISP_MUTEX0>;
+			status = "disabled";
+		};
+
+		ovl0_2l: ovl@14002000 {
+			compatible = "mediatek,mt6878-disp-ovl-2l";
+			reg = <0 0x14002000 0 0x1000>;
+			interrupts = <GIC_SPI 302 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys CLK_MM_DISP_OVL0_2L>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			status = "disabled";
+		};
+
+		ovl1_2l: ovl@14003000 {
+			compatible = "mediatek,mt6878-disp-ovl-2l";
+			reg = <0 0x14003000 0 0x1000>;
+			interrupts = <GIC_SPI 304 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys CLK_MM_DISP_OVL1_2L>;
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			status = "disabled";
+		};
+
+		dsc0: dsc@14019000 {
+			compatible = "mediatek,mt6878-disp-dsc";
+			reg = <0 0x14019000 0 0x1000>;
+			interrupts = <GIC_SPI 326 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys CLK_MM_DISP_DSC_WRAP0>;
+			status = "disabled";
+		};
+
+		dsi0: dsi@1401a000 {
+			compatible = "mediatek,mt6878-dsi";
+			reg = <0 0x1401a000 0 0x1000>;
+			interrupts = <GIC_SPI 328 IRQ_TYPE_LEVEL_HIGH 0>;
+			clocks = <&mmsys CLK_MM_DISP_DSI0>, <&mmsys CLK_MM_DSI0>, <&mipi_tx0>;
+			clock-names = "engine", "digital", "hs";
+			phys = <&mipi_tx0>;
+			phy-names = "dphy";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
 		consys: consys@18000000 {
 			compatible = "mediatek,mt6878-consys";
 			reg = <0 0x18000000 0 0x700000>, <0 0x18800000 0 0x30000>;
@@ -827,6 +898,13 @@
 					reg = <MT6878_POWER_DOMAIN_AUDIO>;
 					clocks = <&topckgen CLK_TOP_AUD_INTBUS_SEL>;
 					clock-names = "audio";
+					#power-domain-cells = <0>;
+				};
+
+				power-domain@2 {
+					reg = <MT6878_POWER_DOMAIN_DISP>;
+					clocks = <&topckgen CLK_TOP_DISP0>;
+					clock-names = "disp";
 					#power-domain-cells = <0>;
 				};
 			};

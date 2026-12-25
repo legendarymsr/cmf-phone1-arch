@@ -31,6 +31,8 @@
 	compatible = "nothing,tetris", "mediatek,mt6878";
 
 	aliases {
+		ovl-2l0 = &ovl0_2l;
+		ovl-2l1 = &ovl1_2l;
 		serial0 = &uart0;
 	};
 
@@ -53,6 +55,10 @@
 			height = <2400>;
 			stride = <(1088 * 4)>;
 			format = "a8r8g8b8";
+			/* what the display driver takes over */
+			power-domains = <&spm MT6878_POWER_DOMAIN_DISP>;
+			vddio-supply = <&panel_vddio>;
+			vci-supply = <&panel_vci>;
 		};
 	};
 
@@ -145,6 +151,28 @@
 		regulator-always-on;
 	};
 
+	panel_vddio: regulator-panel-vddio {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vddio";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pio 153 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		startup-delay-us = <1000>;
+	};
+
+	panel_vci: regulator-panel-vci {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vci";
+		regulator-min-microvolt = <3000000>;
+		regulator-max-microvolt = <3000000>;
+		gpio = <&pio 154 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-boot-on;
+		startup-delay-us = <1000>;
+	};
+
 	/* volume down is a GPIO, power and volume up are on the PMIC (tetris-pmic.dtsi) */
 	gpio-keys {
 		compatible = "gpio-keys";
@@ -165,6 +193,34 @@
 		device_type = "memory";
 		reg = <0 0x40000000 0 0x40000000>;
 	};
+};
+
+&dsi0 {
+	status = "okay";
+
+	panel@0 {
+		compatible = "nothing,tetris-panel", "samsung,s6e8fc3x02";
+		reg = <0>;
+		reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;
+		vddio-supply = <&panel_vddio>;
+		vci-supply = <&panel_vci>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi0_out>;
+			};
+		};
+	};
+
+	port {
+		dsi0_out: endpoint {
+			remote-endpoint = <&panel_in>;
+		};
+	};
+};
+
+&dsc0 {
+	status = "okay";
 };
 
 &gpu {
@@ -292,4 +348,24 @@
 			bias-pull-up = <MTK_PUPD_SET_R1R0_01>;
 		};
 	};
+};
+
+&mipi_tx0 {
+	status = "okay";
+};
+
+&mmsys {
+	status = "okay";
+};
+
+&mutex {
+	status = "okay";
+};
+
+&ovl0_2l {
+	status = "okay";
+};
+
+&ovl1_2l {
+	status = "okay";
 };

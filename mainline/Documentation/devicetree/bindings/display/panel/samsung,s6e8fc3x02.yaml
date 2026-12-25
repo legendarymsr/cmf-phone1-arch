@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/display/panel/samsung,s6e8fc3x02.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Panels with the Samsung S6E8FC3X02 display driver IC
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+description:
+  The S6E8FC3X02 drives AMOLED panels over MIPI DSI in video mode. It takes the
+  picture compressed (DSC) and sets the brightness with DCS commands.
+
+allOf:
+  - $ref: panel-common.yaml#
+
+properties:
+  compatible:
+    items:
+      - enum:
+          # 6.67 inch, 1080x2400 pixels, 120 Hz
+          - nothing,tetris-panel
+      - const: samsung,s6e8fc3x02
+
+  reg:
+    maxItems: 1
+
+  vddio-supply:
+    description: Supply of the logic, 1.8 V
+
+  vci-supply:
+    description: Supply of the analog part, 3.0 V
+
+required:
+  - compatible
+  - reg
+  - reset-gpios
+  - vddio-supply
+  - vci-supply
+  - port
+
+unevaluatedProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/gpio/gpio.h>
+
+    dsi {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        panel@0 {
+            compatible = "nothing,tetris-panel", "samsung,s6e8fc3x02";
+            reg = <0>;
+            reset-gpios = <&pio 90 GPIO_ACTIVE_LOW>;
+            vddio-supply = <&panel_vddio>;
+            vci-supply = <&panel_vci>;
+
+            port {
+                panel_in: endpoint {
+                    remote-endpoint = <&dsi0_out>;
+                };
+            };
+        };
+    };
+...

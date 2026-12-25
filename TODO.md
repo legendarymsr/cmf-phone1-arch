@@ -1,6 +1,6 @@
 # Open work
 
-Handoff list for the next session (state of 2026-12-23). The README's roadmap tables say *what*
+Handoff list for the next session (state of 2026-12-24). The README's roadmap tables say *what*
 works; this file says *what to do next* and where to start. Keep it current: strike what is done,
 add what you find.
 
@@ -8,6 +8,7 @@ add what you find.
 
 | What | How to test | Code |
 |---|---|---|
+| Picture of the mainline display driver | look at the lock screen during a test boot of 7.3: colours, stripes, flicker, screen off and on | `mainline/tree-patches/display.patch`, `mainline/drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c` |
 | USB host on mainline 7.3 | a test boot (`mainline/test/boot73/run-test.sh`) with a USB stick or keyboard on an OTG adapter plugged in while it runs; its log (`out/boot73-log-<n>.txt`, "usb host" lines and dmesg) should show the device | `mainline/dts/mt6878-nothing-tetris.dts` (`&ssusb`), mtu3 changes in `mainline/apply-to-tree.sh` |
 | USB keyboard over an OTG adapter | plug it in; `cat /sys/class/usb_role/*/role` should say `host`, `journalctl -b \| grep tetris-usb-role` shows "host (Type-C stack)" | `rootfs/overlay/usr/local/bin/tetris-usb-role` |
 | Double-tap to wake (FT3519 port) | `sudo python3 mainline/test/gesture-test.py` on the phone, then double-tap the dark screen; touch must work after waking | `mainline/drivers/input/touchscreen/focaltech-ft3519.c` |
@@ -372,16 +373,34 @@ by `initramfs/init` right before the vendor module it replaces.
      save nothing yet and the vendor kernel's reset is unexplained. The SPM's counters show that the
      26 MHz clock and VCORE were off for 0 % of the sleep. Still requesting them (`SPM_REQ_STA_*`,
      0x1c001860 and on; read while awake, so part of it may be gone in sleep):
-     - the display: LK's picture is scanned out all the time, as there is no display driver;
+     - the display: switched off since run 136, but its power domain stays on (item 14);
      - the modem, although it was never started (all `MD_*` requests);
      - peripheral clocks (`PERISYS`, `CG_CHECK`), SSPM and MCUPM.
-     So real savings in sleep need a driver that can switch the display off, first of all.
   13. `dtbs_check` (dtschema in a venv works): besides the missing clock bindings it flags
      the pin controller's `reg-names` order against the mainline binding, the FT3519 and
      watchdog nodes, and the AW88261's missing `dvdd-supply`.
-- **Display panel** (s6e8fc3x02, AMOLED): vendor `drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.c`
-  plus HBM patch 0003; a mainline DRM panel driver is a candidate once there is a display path.
-- Blocked (need blobs or a whole subsystem): display path, modem, GNSS, camera,
+  14. ~~Display driver~~ **works since 24 Dec (runs 133-136)**: `mediatek-drm` with two overlay
+     blocks, DSC, DSI and PHY for the MT6878 (`mainline/tree-patches/display.patch`) and our panel
+     driver. It replaces simpledrm at boot. Tested: 120.02 and 60.01 Hz (frame time read from the
+     DSI), brightness, the Nothing shell with pixman and on the GPU (Mesa 26.3.3 in the RAM overlay),
+     screen off and on (PLL and clocks off), 2 sleeps with the screen on and 2 with it off.
+     Screen off saves about 0.6 W (4 rounds; the charger's ADC is too rough for absolute values).
+     The first commands to the panel timed out until the DSI got its interrupt before it
+     registers the host: with the panel already there the registration brings up the whole display.
+     Not tested: the picture by eye, hours of use, sleep current.
+     Open, in this order:
+     - **DISP power domain off.** Its reset clears 0x14000a00/a04/a08, and without them the kernel
+       cannot write the routes (0xc04-0xe2c). Only the secure world sets them: SMC
+       `MTK_SIP_CMDQ_CONTROL` (0x518) with 1 (`CMDQ_ENABLE_DISP_VA`) starts a list on secure GCE
+       thread 29. On 7.3 the GCE cannot fetch instructions, as its IOMMU (0x1e802000, larb 41) has
+       no driver. Needed: IOMMU data for the MT6878, SMI larbs, the GCE, and the SMC after each
+       power-on. Until then `MTK_SCPD_ALWAYS_ON`.
+     - MM_INFRA, the parent of DISP, is a domain with hardware voters.
+     - with the IOMMU: scattered buffers, so the GPU can render straight into any buffer.
+     - colour blocks (CCORR, AAL, GAMMA, DITHER), AFBC, high brightness for the fingerprint sensor.
+     - `rmmod mediatek-drm` warns in `devm_mipi_dsi_detach` (the host goes first).
+     - the touch driver has no notification of screen off (a panel follower on 7.x).
+- Blocked (need blobs or a whole subsystem): modem, GNSS, camera,
   sensors hub, fingerprint TEE.
 - Chips in the vendor DT that are **not fitted** on this phone (no nodes needed): rt5133, both
   rt6160, rt4831, rt5512, upm6720.

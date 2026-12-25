@@ -1,0 +1,1171 @@
+--- a/Documentation/devicetree/bindings/arm/mediatek/mediatek,mmsys.yaml
++++ b/Documentation/devicetree/bindings/arm/mediatek/mediatek,mmsys.yaml
+@@ -27,6 +27,7 @@
+               - mediatek,mt6779-mmsys
+               - mediatek,mt6795-mmsys
+               - mediatek,mt6797-mmsys
++              - mediatek,mt6878-mmsys
+               - mediatek,mt8167-mmsys
+               - mediatek,mt8173-mmsys
+               - mediatek,mt8183-mmsys
+--- a/Documentation/devicetree/bindings/display/mediatek/mediatek,dsc.yaml
++++ b/Documentation/devicetree/bindings/display/mediatek/mediatek,dsc.yaml
+@@ -21,6 +21,7 @@
+   compatible:
+     oneOf:
+       - enum:
++          - mediatek,mt6878-disp-dsc
+           - mediatek,mt8195-disp-dsc
+       - items:
+           - const: mediatek,mt8188-disp-dsc
+--- a/Documentation/devicetree/bindings/display/mediatek/mediatek,dsi.yaml
++++ b/Documentation/devicetree/bindings/display/mediatek/mediatek,dsi.yaml
+@@ -24,6 +24,7 @@
+     oneOf:
+       - enum:
+           - mediatek,mt2701-dsi
++          - mediatek,mt6878-dsi
+           - mediatek,mt7623-dsi
+           - mediatek,mt8167-dsi
+           - mediatek,mt8173-dsi
+--- a/Documentation/devicetree/bindings/display/mediatek/mediatek,ovl-2l.yaml
++++ b/Documentation/devicetree/bindings/display/mediatek/mediatek,ovl-2l.yaml
+@@ -22,6 +22,7 @@
+   compatible:
+     oneOf:
+       - enum:
++          - mediatek,mt6878-disp-ovl-2l
+           - mediatek,mt8183-disp-ovl-2l
+           - mediatek,mt8192-disp-ovl-2l
+       - items:
+--- a/Documentation/devicetree/bindings/phy/mediatek,dsi-phy.yaml
++++ b/Documentation/devicetree/bindings/phy/mediatek,dsi-phy.yaml
+@@ -37,6 +37,7 @@
+               - mediatek,mt8365-mipi-tx
+           - const: mediatek,mt8183-mipi-tx
+       - const: mediatek,mt2701-mipi-tx
++      - const: mediatek,mt6878-mipi-tx
+       - const: mediatek,mt8173-mipi-tx
+       - const: mediatek,mt8183-mipi-tx
+       - const: mediatek,mt8196-mipi-tx
+--- a/Documentation/devicetree/bindings/soc/mediatek/mediatek,mutex.yaml
++++ b/Documentation/devicetree/bindings/soc/mediatek/mediatek,mutex.yaml
+@@ -30,6 +30,7 @@
+       - mediatek,mt2701-disp-mutex
+       - mediatek,mt2712-disp-mutex
+       - mediatek,mt6795-disp-mutex
++      - mediatek,mt6878-disp-mutex
+       - mediatek,mt8167-disp-mutex
+       - mediatek,mt8173-disp-mutex
+       - mediatek,mt8183-disp-mutex
+@@ -85,6 +86,7 @@
+               - mediatek,mt2701-disp-mutex
+               - mediatek,mt2712-disp-mutex
+               - mediatek,mt6795-disp-mutex
++              - mediatek,mt6878-disp-mutex
+               - mediatek,mt8173-disp-mutex
+               - mediatek,mt8186-disp-mutex
+               - mediatek,mt8186-mdp3-mutex
+--- a/drivers/clk/mediatek/Kconfig
++++ b/drivers/clk/mediatek/Kconfig
+@@ -392,6 +392,14 @@
+ 	  This driver supports MediaTek MT6878 basic clocks: PLLs, the top and
+ 	  VLP clock generators, and the infra, peri, I2C and UFS clock gates.
+ 
++config COMMON_CLK_MT6878_MMSYS
++	tristate "Clock driver for MediaTek MT6878 mmsys"
++	depends on COMMON_CLK_MT6878
++	default COMMON_CLK_MT6878
++	help
++	  This driver supports the clock gates of the display subsystem of
++	  the MediaTek MT6878.
++
+ config COMMON_CLK_MT7622
+ 	tristate "Clock driver for MediaTek MT7622"
+ 	depends on ARCH_MEDIATEK || COMPILE_TEST
+--- a/drivers/clk/mediatek/Makefile
++++ b/drivers/clk/mediatek/Makefile
+@@ -54,6 +54,7 @@
+ obj-$(CONFIG_COMMON_CLK_MT2712_MMSYS) += clk-mt2712-mm.o
+ obj-$(CONFIG_COMMON_CLK_MT2712_VDECSYS) += clk-mt2712-vdec.o
+ obj-$(CONFIG_COMMON_CLK_MT2712_VENCSYS) += clk-mt2712-venc.o
++obj-$(CONFIG_COMMON_CLK_MT6878_MMSYS) += clk-mt6878-mm.o
+ obj-$(CONFIG_COMMON_CLK_MT7622) += clk-mt7622-apmixedsys.o clk-mt7622.o \
+ 				   clk-mt7622-infracfg.o
+ obj-$(CONFIG_COMMON_CLK_MT7622_ETHSYS) += clk-mt7622-eth.o
+--- a/drivers/gpu/drm/mediatek/Kconfig
++++ b/drivers/gpu/drm/mediatek/Kconfig
+@@ -10,6 +10,7 @@
+ 	select DRM_CLIENT_SELECTION
+ 	select DRM_GEM_DMA_HELPER
+ 	select DRM_KMS_HELPER
++	select DRM_DISPLAY_DSC_HELPER
+ 	select DRM_DISPLAY_HELPER
+ 	select DRM_BRIDGE_CONNECTOR
+ 	select DRM_MIPI_DSI
+--- a/drivers/gpu/drm/mediatek/mtk_crtc.c
++++ b/drivers/gpu/drm/mediatek/mtk_crtc.c
+@@ -346,6 +346,7 @@
+ 	struct drm_connector_list_iter conn_iter;
+ 	struct drm_device *dev = mtk_crtc->base.dev;
+ 	unsigned int width, height, vrefresh, bpc = MTK_MAX_BPC;
++	const struct drm_dsc_config *dsc;
+ 	int ret;
+ 	int i;
+ 
+@@ -403,6 +404,8 @@
+ 		mtk_mutex_add_comp(mtk_crtc->mutex, mtk_crtc->ddp_comp[i]->id);
+ 	mtk_mutex_enable(mtk_crtc->mutex);
+ 
++	dsc = mtk_ddp_comp_get_dsc(mtk_crtc->ddp_comp[mtk_crtc->ddp_comp_nr - 1]);
++
+ 	for (i = 0; i < mtk_crtc->ddp_comp_nr; i++) {
+ 		struct mtk_ddp_comp *comp = mtk_crtc->ddp_comp[i];
+ 
+@@ -410,6 +413,8 @@
+ 			mtk_ddp_comp_bgclr_in_on(comp);
+ 
+ 		mtk_ddp_comp_config(comp, width, height, vrefresh, bpc, NULL);
++		if (dsc)
++			mtk_ddp_comp_set_dsc(comp, dsc);
+ 		mtk_ddp_comp_start(comp);
+ 	}
+ 
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.c
+@@ -12,6 +12,7 @@
+ #include <linux/of_platform.h>
+ #include <linux/platform_device.h>
+ #include <linux/soc/mediatek/mtk-cmdq.h>
++#include <drm/display/drm_dsc.h>
+ #include <drm/drm_print.h>
+ 
+ #include "mtk_crtc.h"
+@@ -46,6 +47,36 @@
+ #define DSC_BYPASS				BIT(4)
+ #define DSC_UFOE_SEL				BIT(16)
+ 
++#define DSC_PT_MEM_EN				BIT(7)
++#define DSC_V1_2				BIT(14)
++#define DISP_REG_DSC_SPR			0x0014
++#define DISP_REG_DSC_PIC_W			0x0018
++#define DISP_REG_DSC_PIC_H			0x001c
++#define DISP_REG_DSC_SLICE_W			0x0020
++#define DISP_REG_DSC_SLICE_H			0x0024
++#define DISP_REG_DSC_CHUNK_SIZE			0x0028
++#define DISP_REG_DSC_BUF_SIZE			0x002c
++#define DISP_REG_DSC_MODE			0x0030
++#define DSC_MODE_MASK				GENMASK(15, 0)
++#define DSC_TWO_SLICES				BIT(0)
++#define DISP_REG_DSC_CFG			0x0034
++#define DSC_CFG_DEFAULT				0x22
++#define DISP_REG_DSC_PAD			0x0038
++#define DISP_REG_DSC_ENC_WIDTH			0x003c
++#define DISP_REG_DSC_OBUF			0x0070
++#define DSC_OBUF_SW				BIT(31)
++#define DSC_OBUF_SIZE				0x2d9
++#define DISP_REG_DSC_PPS(n)			(0x0080 + 4 * (n))
++#define DSC_PPS0_CONVERT_RGB			BIT(18)
++#define DSC_PPS0_BLOCK_PRED			BIT(19)
++#define DISP_REG_DSC_VERSION			0x0200
++#define DSC_VERSION_MASK			GENMASK(6, 5)
++#define DSC_VERSION_1_1				BIT(5)
++#define DSC_VERSION_1_2				BIT(6)
++#define DISP_REG_DSC_SHADOW_CTRL		0x0228
++#define DSC_FORCE_COMMIT			BIT(0)
++#define DSC_BYPASS_SHADOW			BIT(1)
++
+ #define DISP_REG_OD_EN				0x0000
+ #define DISP_REG_OD_CFG				0x0020
+ #define OD_RELAYMODE				BIT(0)
+@@ -202,6 +233,85 @@
+ 			   DISP_REG_DSC_CON, DSC_DUAL_INOUT);
+ }
+ 
++/*
++ * The registers are the picture parameter set in another order: the low half of each word comes
++ * first, and the limits of the ranges have the offset on top.
++ */
++static void mtk_dsc_set_dsc(struct device *dev, const struct drm_dsc_config *dsc)
++{
++	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
++	void __iomem *regs = priv->regs;
++	u32 slices = dsc->slice_count;
++	u32 width = dsc->slice_width * slices;
++	u32 chunks = dsc->slice_chunk_size * slices;
++	u32 v_slices = DIV_ROUND_UP(dsc->pic_height, dsc->slice_height);
++	bool v1_2 = dsc->dsc_version_minor == 2;
++	u32 val;
++	int i;
++
++	writel(DSC_FORCE_COMMIT | DSC_BYPASS_SHADOW, regs + DISP_REG_DSC_SHADOW_CTRL);
++
++	writel(DSC_PT_MEM_EN | DSC_UFOE_SEL | (v1_2 ? DSC_V1_2 : 0), regs + DISP_REG_DSC_CON);
++	writel(0, regs + DISP_REG_DSC_SPR);
++	writel((DIV_ROUND_UP(width, 3) - 1) << 16 | width, regs + DISP_REG_DSC_PIC_W);
++	writel((v_slices * dsc->slice_height - 1) << 16 | (dsc->pic_height - 1),
++	       regs + DISP_REG_DSC_PIC_H);
++	writel((DIV_ROUND_UP(dsc->slice_width, 3) - 1) << 16 | dsc->slice_width,
++	       regs + DISP_REG_DSC_SLICE_W);
++	writel((dsc->slice_width % 3) << 30 | (v_slices - 1) << 16 | (dsc->slice_height - 1),
++	       regs + DISP_REG_DSC_SLICE_H);
++	writel(DIV_ROUND_UP(chunks, 3) << 16 | dsc->slice_chunk_size,
++	       regs + DISP_REG_DSC_CHUNK_SIZE);
++	writel(roundup(chunks, 3) - chunks, regs + DISP_REG_DSC_PAD);
++	writel(dsc->slice_chunk_size * dsc->slice_height, regs + DISP_REG_DSC_BUF_SIZE);
++	writel(width << 16 | dsc->slice_width, regs + DISP_REG_DSC_ENC_WIDTH);
++	writel(DSC_OBUF_SW | DSC_OBUF_SIZE, regs + DISP_REG_DSC_OBUF);
++	mtk_ddp_write_mask(NULL, slices == 2 ? DSC_TWO_SLICES : 0, &priv->cmdq_reg, regs,
++			   DISP_REG_DSC_MODE, DSC_MODE_MASK);
++	writel(DSC_CFG_DEFAULT, regs + DISP_REG_DSC_CFG);
++	mtk_ddp_write_mask(NULL, v1_2 ? DSC_VERSION_1_2 : DSC_VERSION_1_1, &priv->cmdq_reg, regs,
++			   DISP_REG_DSC_VERSION, DSC_VERSION_MASK);
++
++	val = (dsc->line_buf_depth & 0xf) | dsc->bits_per_component << 4 | dsc->bits_per_pixel << 8;
++	if (dsc->convert_rgb)
++		val |= DSC_PPS0_CONVERT_RGB;
++	if (dsc->block_pred_enable)
++		val |= DSC_PPS0_BLOCK_PRED;
++	writel(val, regs + DISP_REG_DSC_PPS(0));
++	writel(dsc->initial_dec_delay << 16 | dsc->initial_xmit_delay, regs + DISP_REG_DSC_PPS(1));
++	writel(dsc->scale_increment_interval << 16 | dsc->initial_scale_value,
++	       regs + DISP_REG_DSC_PPS(2));
++	writel(dsc->first_line_bpg_offset << 16 | dsc->scale_decrement_interval,
++	       regs + DISP_REG_DSC_PPS(3));
++	writel(dsc->slice_bpg_offset << 16 | dsc->nfl_bpg_offset, regs + DISP_REG_DSC_PPS(4));
++	writel(dsc->final_offset << 16 | dsc->initial_offset, regs + DISP_REG_DSC_PPS(5));
++	writel(dsc->rc_model_size << 16 | dsc->flatness_max_qp << 8 | dsc->flatness_min_qp,
++	       regs + DISP_REG_DSC_PPS(6));
++	writel(dsc->rc_tgt_offset_low << 28 | dsc->rc_tgt_offset_high << 24 |
++	       dsc->rc_quant_incr_limit1 << 16 | dsc->rc_quant_incr_limit0 << 8 |
++	       dsc->rc_edge_factor, regs + DISP_REG_DSC_PPS(7));
++
++	for (i = 0; i < DSC_NUM_BUF_RANGES - 1; i += 4) {
++		val = dsc->rc_buf_thresh[i] | dsc->rc_buf_thresh[i + 1] << 8;
++		if (i + 2 < DSC_NUM_BUF_RANGES - 1)
++			val |= dsc->rc_buf_thresh[i + 2] << 16 | dsc->rc_buf_thresh[i + 3] << 24;
++		writel(val, regs + DISP_REG_DSC_PPS(8 + i / 4));
++	}
++
++	val = 0;
++	for (i = 0; i < DSC_NUM_BUF_RANGES; i++) {
++		const struct drm_dsc_rc_range_parameters *range = &dsc->rc_range_params[i];
++		u32 half = range->range_min_qp | range->range_max_qp << 5 |
++			   (range->range_bpg_offset & 0x3f) << 10;
++
++		if (i % 2)
++			writel(half << 16 | val, regs + DISP_REG_DSC_PPS(12 + i / 2));
++		else
++			val = half;
++	}
++	writel(val, regs + DISP_REG_DSC_PPS(12 + DSC_NUM_BUF_RANGES / 2));
++}
++
+ static void mtk_dsc_start(struct device *dev)
+ {
+ 	struct mtk_ddp_comp_dev *priv = dev_get_drvdata(dev);
+@@ -312,6 +422,7 @@
+ 	.clk_enable = mtk_ddp_clk_enable,
+ 	.clk_disable = mtk_ddp_clk_disable,
+ 	.config = mtk_dsc_config,
++	.set_dsc = mtk_dsc_set_dsc,
+ 	.start = mtk_dsc_start,
+ 	.stop = mtk_dsc_stop,
+ };
+@@ -320,6 +431,7 @@
+ 	.start = mtk_dsi_ddp_start,
+ 	.stop = mtk_dsi_ddp_stop,
+ 	.encoder_index = mtk_dsi_encoder_index,
++	.get_dsc = mtk_dsi_get_dsc,
+ };
+ 
+ static const struct mtk_ddp_comp_funcs ddp_gamma = {
+--- a/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
++++ b/drivers/gpu/drm/mediatek/mtk_ddp_comp.h
+@@ -18,6 +18,7 @@
+ struct device_node;
+ struct drm_crtc;
+ struct drm_device;
++struct drm_dsc_config;
+ struct mtk_plane_state;
+ struct drm_crtc_state;
+ 
+@@ -90,6 +91,9 @@
+ 	void (*remove)(struct device *dev, struct mtk_mutex *mutex);
+ 	unsigned int (*encoder_index)(struct device *dev);
+ 	enum drm_mode_status (*mode_valid)(struct device *dev, const struct drm_display_mode *mode);
++	/* the encoder knows what its panel wants, the compressor has to do it */
++	const struct drm_dsc_config *(*get_dsc)(struct device *dev);
++	void (*set_dsc)(struct device *dev, const struct drm_dsc_config *dsc);
+ };
+ 
+ struct mtk_ddp_comp {
+@@ -117,6 +121,21 @@
+ 		pm_runtime_put(comp->dev);
+ }
+ 
++static inline const struct drm_dsc_config *mtk_ddp_comp_get_dsc(struct mtk_ddp_comp *comp)
++{
++	if (comp->funcs && comp->funcs->get_dsc)
++		return comp->funcs->get_dsc(comp->dev);
++
++	return NULL;
++}
++
++static inline void mtk_ddp_comp_set_dsc(struct mtk_ddp_comp *comp,
++					const struct drm_dsc_config *dsc)
++{
++	if (comp->funcs && comp->funcs->set_dsc)
++		comp->funcs->set_dsc(comp->dev, dsc);
++}
++
+ static inline int mtk_ddp_comp_clk_enable(struct mtk_ddp_comp *comp)
+ {
+ 	if (comp->funcs && comp->funcs->clk_enable)
+--- a/drivers/gpu/drm/mediatek/mtk_disp_drv.h
++++ b/drivers/gpu/drm/mediatek/mtk_disp_drv.h
+@@ -50,6 +50,7 @@
+ void mtk_dsi_ddp_start(struct device *dev);
+ void mtk_dsi_ddp_stop(struct device *dev);
+ unsigned int mtk_dsi_encoder_index(struct device *dev);
++const struct drm_dsc_config *mtk_dsi_get_dsc(struct device *dev);
+ 
+ int mtk_gamma_clk_enable(struct device *dev);
+ void mtk_gamma_clk_disable(struct device *dev);
+--- a/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
++++ b/drivers/gpu/drm/mediatek/mtk_disp_ovl.c
+@@ -24,14 +24,20 @@
+ #define OVL_FME_CPL_INT					BIT(1)
+ #define DISP_REG_OVL_INTSTA			0x0008
+ #define DISP_REG_OVL_EN				0x000c
++#define OVL_EN						BIT(0)
++#define OVL_BYPASS_SHADOW				BIT(22)
+ #define DISP_REG_OVL_RST			0x0014
+ #define DISP_REG_OVL_ROI_SIZE			0x0020
+ #define DISP_REG_OVL_DATAPATH_CON		0x0024
+ #define OVL_LAYER_SMI_ID_EN				BIT(0)
+ #define OVL_BGCLR_SEL_IN				BIT(2)
+ #define OVL_LAYER_AFBC_EN(n)				BIT(4+n)
++#define OVL_GCLAST_EN					BIT(24)
++#define OVL_HDR_GCLAST_EN				BIT(25)
++#define OVL_OUTPUT_CLAMP				BIT(26)
+ #define DISP_REG_OVL_ROI_BGCLR			0x0028
+ #define DISP_REG_OVL_SRC_CON			0x002c
++#define OVL_FORCE_RELAY_MODE				BIT(8)
+ #define DISP_REG_OVL_CON(n)			(0x0030 + 0x20 * (n))
+ #define DISP_REG_OVL_SRC_SIZE(n)		(0x0038 + 0x20 * (n))
+ #define DISP_REG_OVL_OFFSET(n)			(0x003c + 0x20 * (n))
+@@ -42,6 +48,8 @@
+ #define DISP_REG_OVL_RDMA_CTRL(n)		(0x00c0 + 0x20 * (n))
+ #define DISP_REG_OVL_RDMA_GMC(n)		(0x00c8 + 0x20 * (n))
+ #define DISP_REG_OVL_ADDR_MT2701		0x0040
++#define DISP_REG_OVL_RDMA_BURST_CON1		0x01f4
++#define OVL_RDMA_BURST16_EN				BIT(28)
+ #define DISP_REG_OVL_CLRFMT_EXT			0x02d0
+ #define OVL_CON_CLRFMT_BIT_DEPTH_MASK(n)		(GENMASK(1, 0) << (4 * (n)))
+ #define OVL_CON_CLRFMT_BIT_DEPTH(depth, n)		((depth) << (4 * (n)))
+@@ -150,6 +158,7 @@
+ 	const u32 *formats;
+ 	size_t num_formats;
+ 	bool supports_clrfmt_ext;
++	bool relay_mode;	/* and the other settings that came with it */
+ };
+ 
+ /*
+@@ -268,6 +277,21 @@
+ 		reg = reg | OVL_LAYER_SMI_ID_EN;
+ 		writel_relaxed(reg, ovl->regs + DISP_REG_OVL_DATAPATH_CON);
+ 	}
++	if (ovl->data->relay_mode) {
++		mtk_ddp_write_mask(NULL, OVL_FORCE_RELAY_MODE, &ovl->cmdq_reg, ovl->regs,
++				   DISP_REG_OVL_SRC_CON, OVL_FORCE_RELAY_MODE);
++		mtk_ddp_write_mask(NULL, OVL_RDMA_BURST16_EN, &ovl->cmdq_reg, ovl->regs,
++				   DISP_REG_OVL_RDMA_BURST_CON1, OVL_RDMA_BURST16_EN);
++		mtk_ddp_write_mask(NULL, OVL_GCLAST_EN | OVL_HDR_GCLAST_EN | OVL_OUTPUT_CLAMP,
++				   &ovl->cmdq_reg, ovl->regs, DISP_REG_OVL_DATAPATH_CON,
++				   OVL_GCLAST_EN | OVL_HDR_GCLAST_EN | OVL_OUTPUT_CLAMP);
++		/* without this a register only changes with the next frame of the mutex */
++		mtk_ddp_write_mask(NULL, OVL_BYPASS_SHADOW, &ovl->cmdq_reg, ovl->regs,
++				   DISP_REG_OVL_EN, OVL_BYPASS_SHADOW);
++		mtk_ddp_write_mask(NULL, OVL_EN, &ovl->cmdq_reg, ovl->regs,
++				   DISP_REG_OVL_EN, OVL_EN);
++		return;
++	}
+ 	writel_relaxed(0x1, ovl->regs + DISP_REG_OVL_EN);
+ }
+ 
+@@ -671,6 +695,20 @@
+ 	.num_formats = ARRAY_SIZE(mt8173_formats),
+ };
+ 
++static const struct mtk_disp_ovl_data mt6878_ovl_2l_driver_data = {
++	.addr = DISP_REG_OVL_ADDR_MT8173,
++	.gmc_bits = 10,
++	.layer_nr = 2,
++	.fmt_rgb565_is_0 = true,
++	.smi_id_en = true,
++	.relay_mode = true,
++	.blend_modes = BIT(DRM_MODE_BLEND_PREMULTI) |
++		       BIT(DRM_MODE_BLEND_COVERAGE) |
++		       BIT(DRM_MODE_BLEND_PIXEL_NONE),
++	.formats = mt8173_formats,
++	.num_formats = ARRAY_SIZE(mt8173_formats),
++};
++
+ static const struct mtk_disp_ovl_data mt8167_ovl_driver_data = {
+ 	.addr = DISP_REG_OVL_ADDR_MT8173,
+ 	.gmc_bits = 8,
+@@ -752,6 +790,8 @@
+ static const struct of_device_id mtk_disp_ovl_driver_dt_match[] = {
+ 	{ .compatible = "mediatek,mt2701-disp-ovl",
+ 	  .data = &mt2701_ovl_driver_data},
++	{ .compatible = "mediatek,mt6878-disp-ovl-2l",
++	  .data = &mt6878_ovl_2l_driver_data},
+ 	{ .compatible = "mediatek,mt8167-disp-ovl",
+ 	  .data = &mt8167_ovl_driver_data},
+ 	{ .compatible = "mediatek,mt8173-disp-ovl",
+--- a/drivers/gpu/drm/mediatek/mtk_drm_drv.c
++++ b/drivers/gpu/drm/mediatek/mtk_drm_drv.c
+@@ -72,6 +72,13 @@
+ 	DDP_COMPONENT_DPI0,
+ };
+ 
++static const unsigned int mt6878_mtk_ddp_main[] = {
++	DDP_COMPONENT_OVL_2L0,
++	DDP_COMPONENT_OVL_2L1,
++	DDP_COMPONENT_DSC0,
++	DDP_COMPONENT_DSI0,
++};
++
+ static const unsigned int mt7623_mtk_ddp_main[] = {
+ 	DDP_COMPONENT_OVL0,
+ 	DDP_COMPONENT_RDMA0,
+@@ -240,6 +247,12 @@
+ 	.mmsys_dev_num = 1,
+ };
+ 
++static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
++	.main_path = mt6878_mtk_ddp_main,
++	.main_len = ARRAY_SIZE(mt6878_mtk_ddp_main),
++	.mmsys_dev_num = 1,
++};
++
+ static const struct mtk_mmsys_driver_data mt7623_mmsys_driver_data = {
+ 	.main_path = mt7623_mtk_ddp_main,
+ 	.main_len = ARRAY_SIZE(mt7623_mtk_ddp_main),
+@@ -334,6 +347,8 @@
+ static const struct of_device_id mtk_drm_of_ids[] = {
+ 	{ .compatible = "mediatek,mt2701-mmsys",
+ 	  .data = &mt2701_mmsys_driver_data},
++	{ .compatible = "mediatek,mt6878-mmsys",
++	  .data = &mt6878_mmsys_driver_data},
+ 	{ .compatible = "mediatek,mt7623-mmsys",
+ 	  .data = &mt7623_mmsys_driver_data},
+ 	{ .compatible = "mediatek,mt2712-mmsys",
+@@ -662,6 +677,9 @@
+ 	if (ret < 0)
+ 		dev_err(dev, "Error %d while removing conflicting aperture devices", ret);
+ 
++	/* nothing holds the picture of the bootloader now, and what it left would disturb ours */
++	mtk_mmsys_ddp_reset(private->mmsys_dev);
++
+ 	ret = drm_dev_register(drm, 0);
+ 	if (ret < 0)
+ 		goto err_deinit;
+@@ -728,6 +746,8 @@
+ 	  .data = (void *)MTK_DISP_DITHER },
+ 	{ .compatible = "mediatek,mt8183-disp-dither",
+ 	  .data = (void *)MTK_DISP_DITHER },
++	{ .compatible = "mediatek,mt6878-disp-dsc",
++	  .data = (void *)MTK_DISP_DSC },
+ 	{ .compatible = "mediatek,mt8195-disp-dsc",
+ 	  .data = (void *)MTK_DISP_DSC },
+ 	{ .compatible = "mediatek,mt8167-disp-gamma",
+@@ -744,6 +764,8 @@
+ 	  .data = (void *)MTK_DISP_MUTEX },
+ 	{ .compatible = "mediatek,mt2712-disp-mutex",
+ 	  .data = (void *)MTK_DISP_MUTEX },
++	{ .compatible = "mediatek,mt6878-disp-mutex",
++	  .data = (void *)MTK_DISP_MUTEX },
+ 	{ .compatible = "mediatek,mt8167-disp-mutex",
+ 	  .data = (void *)MTK_DISP_MUTEX },
+ 	{ .compatible = "mediatek,mt8173-disp-mutex",
+@@ -774,6 +796,8 @@
+ 	  .data = (void *)MTK_DISP_OVL },
+ 	{ .compatible = "mediatek,mt8195-disp-ovl",
+ 	  .data = (void *)MTK_DISP_OVL },
++	{ .compatible = "mediatek,mt6878-disp-ovl-2l",
++	  .data = (void *)MTK_DISP_OVL_2L },
+ 	{ .compatible = "mediatek,mt8183-disp-ovl-2l",
+ 	  .data = (void *)MTK_DISP_OVL_2L },
+ 	{ .compatible = "mediatek,mt8192-disp-ovl-2l",
+@@ -802,6 +826,8 @@
+ 	  .data = (void *)MTK_DISP_WDMA },
+ 	{ .compatible = "mediatek,mt2701-dpi",
+ 	  .data = (void *)MTK_DPI },
++	{ .compatible = "mediatek,mt6878-dsi",
++	  .data = (void *)MTK_DSI },
+ 	{ .compatible = "mediatek,mt8167-dsi",
+ 	  .data = (void *)MTK_DSI },
+ 	{ .compatible = "mediatek,mt8173-dpi",
+--- a/drivers/gpu/drm/mediatek/mtk_dsi.c
++++ b/drivers/gpu/drm/mediatek/mtk_dsi.c
+@@ -18,6 +18,7 @@
+ #include <video/mipi_display.h>
+ #include <video/videomode.h>
+ 
++#include <drm/display/drm_dsc_helper.h>
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_bridge.h>
+ #include <drm/drm_bridge_connector.h>
+@@ -71,11 +72,13 @@
+ 
+ #define DSI_PSCTRL		0x1c
+ #define DSI_PS_WC			GENMASK(13, 0)
+-#define DSI_PS_SEL			GENMASK(17, 16)
++#define DSI_PS_SEL			GENMASK(19, 16)
+ #define PACKED_PS_16BIT_RGB565		0
+ #define PACKED_PS_18BIT_RGB666		1
+ #define LOOSELY_PS_24BIT_RGB666		2
+ #define PACKED_PS_24BIT_RGB888		3
++#define COMPRESSED_PS			5
++#define DSI_PS_DATA_TYPE		GENMASK(31, 26)
+ 
+ #define DSI_VSA_NL		0x20
+ #define DSI_VBP_NL		0x24
+@@ -97,6 +100,7 @@
+ 
+ #define DSI_HSTX_CKL_WC		0x64
+ #define HSTX_CKL_WC			GENMASK(15, 2)
++#define HSTX_CKL_WC_RESET		BIT(16)
+ 
+ #define DSI_RX_DATA0		0x74
+ #define DSI_RX_DATA1		0x78
+@@ -147,6 +151,28 @@
+ #define FORCE_COMMIT			BIT(0)
+ #define BYPASS_SHADOW			BIT(1)
+ 
++#define DSI_DEBUG_SEL		0x170
++#define MM_RST_SEL			BIT(10)
++#define DSI_RESERVED		0xf0
++#define VDE_BLOCK_ULTRA			BIT(29)
++
++/* the buffer in front of the lanes and the fill levels at which it asks for more speed */
++#define DSI_BUF_CON0		0x400
++#define BUF_EN				BIT(0)
++#define DSI_BUF_CON1		0x404
++#define BUF_VALID_THRESHOLD		GENMASK(14, 0)
++#define DSI_BUF_RW_TIMES	0x410
++#define DSI_BUF_SODI_HIGH	0x414
++#define DSI_BUF_SODI_LOW	0x418
++#define DSI_BUF_PREULTRA_HIGH	0x424
++#define DSI_BUF_PREULTRA_LOW	0x428
++#define DSI_BUF_ULTRA_HIGH	0x42c
++#define DSI_BUF_ULTRA_LOW	0x430
++#define DSI_BUF_URGENT_HIGH	0x434
++#define DSI_BUF_URGENT_LOW	0x438
++#define DSI_BUF_UNIT		32
++#define DSI_BUF_WRITE_UNIT	16
++
+ /* CMDQ related bits */
+ #define CONFIG				GENMASK(7, 0)
+ #define SHORT_PACKET			0
+@@ -194,6 +220,7 @@
+ 	bool has_size_ctl;
+ 	bool cmdq_long_packet_ctl;
+ 	bool support_per_frame_lp;
++	u32 buffer_size;		/* in units of 32 bytes, 0 if there is none */
+ };
+ 
+ struct mtk_dsi {
+@@ -211,7 +238,10 @@
+ 	struct clk *digital_clk;
+ 	struct clk *hs_clk;
+ 
++	int irq;
+ 	u32 data_rate;
++	u32 hs_rate;			/* that the panel asks for, only with compression */
++	const struct drm_dsc_config *dsc;
+ 
+ 	unsigned long mode_flags;
+ 	enum mipi_dsi_pixel_format format;
+@@ -403,7 +433,10 @@
+ 		dsi_buf_bpp = 3;
+ 
+ 	/* Word count */
+-	ps_wc = FIELD_PREP(DSI_PS_WC, dsi->vm.hactive * dsi_buf_bpp);
++	if (dsi->dsc)
++		ps_wc = FIELD_PREP(DSI_PS_WC, dsi->dsc->slice_chunk_size * dsi->dsc->slice_count);
++	else
++		ps_wc = FIELD_PREP(DSI_PS_WC, dsi->vm.hactive * dsi_buf_bpp);
+ 	ps_val = ps_wc;
+ 
+ 	/* Pixel Stream type */
+@@ -424,10 +457,15 @@
+ 		break;
+ 	}
+ 
++	if (dsi->dsc)
++		ps_val = ps_wc | FIELD_PREP(DSI_PS_SEL, COMPRESSED_PS) |
++			 FIELD_PREP(DSI_PS_DATA_TYPE, MIPI_DSI_COMPRESSED_PIXEL_STREAM);
++
+ 	if (config_vact) {
+ 		vact_nl = FIELD_PREP(VACT_NL, dsi->vm.vactive);
+ 		writel(vact_nl, dsi->regs + DSI_VACT_NL);
+-		writel(ps_wc, dsi->regs + DSI_HSTX_CKL_WC);
++		/* with compression the clock lane has no time for low power mode in every line */
++		writel(dsi->dsc ? HSTX_CKL_WC_RESET : ps_wc, dsi->regs + DSI_HSTX_CKL_WC);
+ 	}
+ 	writel(ps_val, dsi->regs + DSI_PSCTRL);
+ }
+@@ -565,6 +603,82 @@
+ 	writel(horizontal_frontporch_byte, dsi->regs + DSI_HFP_WC);
+ }
+ 
++/*
++ * With compression the porches in pixels say nothing about bytes on the lanes. What counts is
++ * the time a line has: whatever the pixels, the sync and the way into and out of low power mode
++ * leave of it is the front porch.
++ */
++static void mtk_dsi_config_vdo_timing_dsc(struct mtk_dsi *dsi)
++{
++	struct mtk_phy_timing *timing = &dsi->phy_timing;
++	struct videomode *vm = &dsi->vm;
++	u32 htotal = vm->hactive + vm->hfront_porch + vm->hsync_len + vm->hback_porch;
++	u32 hsa, hbp, line, used;
++
++	hsa = roundup(vm->hsync_len * 3 - 4, 4);
++	hbp = roundup((vm->hback_porch + vm->hsync_len) * 3 - 10, 4);
++	line = div64_ul((u64)dsi->data_rate / BITS_PER_BYTE * dsi->lanes * htotal, vm->pixelclock);
++	/* the overhead is measured, it is the same for other phy timings */
++	used = hsa + hbp + dsi->dsc->slice_chunk_size * dsi->dsc->slice_count - 3 +
++	       (timing->lpx + timing->da_hs_prepare + timing->da_hs_zero +
++		timing->da_hs_exit) * dsi->lanes;
++
++	if (line < used + 16) {
++		drm_warn(dsi->bridge.dev, "the lanes are too slow for this mode\n");
++		line = used + 16;
++	}
++
++	writel(hsa, dsi->regs + DSI_HSA_WC);
++	writel(hbp, dsi->regs + DSI_HBP_WC);
++	writel(rounddown(line - used + 2, 4), dsi->regs + DSI_HFP_WC);
++}
++
++/* The levels are times: how long the buffer lasts while the lanes empty it */
++static void mtk_dsi_config_buffer(struct mtk_dsi *dsi)
++{
++	u32 out = dsi->data_rate / HZ_PER_MHZ * dsi->lanes / BITS_PER_BYTE;	/* bytes per us */
++	u32 in = clk_get_rate(dsi->engine_clk) / HZ_PER_MHZ;			/* pixels per us */
++	u32 size = dsi->driver_data->buffer_size;
++	u32 line;
++
++	if (dsi->dsc) {
++		line = dsi->dsc->slice_chunk_size * dsi->dsc->slice_count;
++		in = in * drm_dsc_get_bpp_int(dsi->dsc) / BITS_PER_BYTE;
++	} else {
++		line = dsi->vm.hactive * 3;
++		in *= 3;
++	}
++
++	in /= DSI_BUF_UNIT;
++	if (in > out / DSI_BUF_UNIT)
++		size -= 12 * (in - out / DSI_BUF_UNIT) / 10;
++
++	mtk_dsi_mask(dsi, DSI_BUF_CON1, BUF_VALID_THRESHOLD, 0);
++	mtk_dsi_mask(dsi, DSI_DEBUG_SEL, MM_RST_SEL, MM_RST_SEL);
++	mtk_dsi_mask(dsi, DSI_RESERVED, VDE_BLOCK_ULTRA, 0);
++
++	writel(size, dsi->regs + DSI_BUF_SODI_HIGH);
++	writel(28 * out / DSI_BUF_UNIT, dsi->regs + DSI_BUF_SODI_LOW);
++	writel(26 * out / DSI_BUF_UNIT, dsi->regs + DSI_BUF_PREULTRA_HIGH);
++	writel(25 * out / DSI_BUF_UNIT, dsi->regs + DSI_BUF_PREULTRA_LOW);
++	writel(25 * out / DSI_BUF_UNIT, dsi->regs + DSI_BUF_ULTRA_HIGH);
++	writel(23 * out / DSI_BUF_UNIT, dsi->regs + DSI_BUF_ULTRA_LOW);
++	writel(15 * out / DSI_BUF_UNIT, dsi->regs + DSI_BUF_URGENT_HIGH);
++	writel(14 * out / DSI_BUF_UNIT, dsi->regs + DSI_BUF_URGENT_LOW);
++	writel(DIV_ROUND_UP(line * dsi->vm.vactive, DSI_BUF_WRITE_UNIT),
++	       dsi->regs + DSI_BUF_RW_TIMES);
++	mtk_dsi_mask(dsi, DSI_BUF_CON0, BUF_EN, BUF_EN);
++}
++
++/* The pixels that arrive in a line; compressed ones come three bytes at a time */
++static u32 mtk_dsi_width(struct mtk_dsi *dsi)
++{
++	if (dsi->dsc)
++		return DIV_ROUND_UP(dsi->dsc->slice_chunk_size * dsi->dsc->slice_count, 3);
++
++	return dsi->vm.hactive;
++}
++
+ static void mtk_dsi_config_vdo_timing(struct mtk_dsi *dsi)
+ {
+ 	struct videomode *vm = &dsi->vm;
+@@ -576,10 +690,12 @@
+ 
+ 	if (dsi->driver_data->has_size_ctl)
+ 		writel(FIELD_PREP(DSI_HEIGHT, vm->vactive) |
+-			FIELD_PREP(DSI_WIDTH, vm->hactive),
++			FIELD_PREP(DSI_WIDTH, mtk_dsi_width(dsi)),
+ 			dsi->regs + DSI_SIZE_CON);
+ 
+-	if (dsi->driver_data->support_per_frame_lp)
++	if (dsi->dsc)
++		mtk_dsi_config_vdo_timing_dsc(dsi);
++	else if (dsi->driver_data->support_per_frame_lp)
+ 		mtk_dsi_config_vdo_timing_per_frame_lp(dsi);
+ 	else
+ 		mtk_dsi_config_vdo_timing_per_line_lp(dsi);
+@@ -705,10 +821,13 @@
+ 		dev_err(dev, "Unknown MIPI DSI format %d\n", dsi->format);
+ 		return ret;
+ 	}
+-	bit_per_pixel = ret;
++	bit_per_pixel = dsi->dsc ? drm_dsc_get_bpp_int(dsi->dsc) : ret;
+ 
+ 	dsi->data_rate = DIV_ROUND_UP_ULL(dsi->vm.pixelclock * bit_per_pixel,
+ 					  dsi->lanes);
++	/* bursts at the rate of the panel, with time in low power mode in every line */
++	if (dsi->hs_rate > dsi->data_rate)
++		dsi->data_rate = dsi->hs_rate;
+ 
+ 	ret = clk_set_rate(dsi->hs_clk, dsi->data_rate);
+ 	if (ret < 0) {
+@@ -739,10 +858,14 @@
+ 	mtk_dsi_reset_engine(dsi);
+ 	mtk_dsi_phy_timconfig(dsi);
+ 
++	if (dsi->driver_data->buffer_size)
++		mtk_dsi_config_buffer(dsi);
++
+ 	mtk_dsi_ps_control(dsi, true);
+ 	mtk_dsi_set_vm_cmd(dsi);
+ 	mtk_dsi_config_vdo_timing(dsi);
+ 	mtk_dsi_set_interrupt_enable(dsi);
++	enable_irq(dsi->irq);
+ 
+ 	return 0;
+ err_disable_engine_clk:
+@@ -772,6 +895,7 @@
+ 	mtk_dsi_stop(dsi);
+ 
+ 	mtk_dsi_switch_to_cmd_mode(dsi, VM_DONE_INT_FLAG, 500);
++	disable_irq(dsi->irq);
+ 	mtk_dsi_reset_engine(dsi);
+ 	mtk_dsi_lane0_ulp_mode_enter(dsi);
+ 	mtk_dsi_clk_ulp_mode_enter(dsi);
+@@ -881,6 +1005,9 @@
+ 	if (bpp < 0)
+ 		return MODE_ERROR;
+ 
++	if (dsi->dsc)
++		bpp = drm_dsc_get_bpp_int(dsi->dsc);
++
+ 	if (mode->clock * bpp / dsi->lanes > 1500000)
+ 		return MODE_CLOCK_HIGH;
+ 
+@@ -914,6 +1041,13 @@
+ 	mtk_dsi_poweroff(dsi);
+ }
+ 
++const struct drm_dsc_config *mtk_dsi_get_dsc(struct device *dev)
++{
++	struct mtk_dsi *dsi = dev_get_drvdata(dev);
++
++	return dsi->dsc;
++}
++
+ static int mtk_dsi_encoder_init(struct drm_device *drm, struct mtk_dsi *dsi)
+ {
+ 	int ret;
+@@ -995,6 +1129,8 @@
+ 	dsi->lanes = device->lanes;
+ 	dsi->format = device->format;
+ 	dsi->mode_flags = device->mode_flags;
++	dsi->dsc = device->dsc;
++	dsi->hs_rate = device->dsc ? device->hs_rate : 0;
+ 	dsi->next_bridge = devm_drm_of_get_bridge(dev, dev->of_node, 1, 0);
+ 	if (IS_ERR(dsi->next_bridge)) {
+ 		ret = PTR_ERR(dsi->next_bridge);
+@@ -1203,7 +1339,6 @@
+ {
+ 	struct mtk_dsi *dsi;
+ 	struct device *dev = &pdev->dev;
+-	int irq_num;
+ 	int ret;
+ 
+ 	dsi = devm_drm_bridge_alloc(dev, struct mtk_dsi, bridge,
+@@ -1236,9 +1371,9 @@
+ 	if (IS_ERR(dsi->phy))
+ 		return dev_err_probe(dev, PTR_ERR(dsi->phy), "Failed to get MIPI-DPHY\n");
+ 
+-	irq_num = platform_get_irq(pdev, 0);
+-	if (irq_num < 0)
+-		return irq_num;
++	dsi->irq = platform_get_irq(pdev, 0);
++	if (dsi->irq < 0)
++		return dsi->irq;
+ 
+ 	dsi->host.ops = &mtk_dsi_ops;
+ 	dsi->host.dev = dev;
+@@ -1247,20 +1382,19 @@
+ 
+ 	platform_set_drvdata(pdev, dsi);
+ 
++	dsi->bridge.of_node = dev->of_node;
++	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
++
++	/* it is enabled with the DSI: the bootloader may have left interrupts pending */
++	ret = devm_request_irq(dev, dsi->irq, mtk_dsi_irq, IRQF_NO_AUTOEN, dev_name(dev), dsi);
++	if (ret)
++		return dev_err_probe(dev, ret, "Failed to request DSI irq\n");
++
++	/* with the panel already there this brings up the whole display, so it has to be last */
+ 	ret = mipi_dsi_host_register(&dsi->host);
+ 	if (ret < 0)
+ 		return dev_err_probe(dev, ret, "Failed to register DSI host\n");
+ 
+-	ret = devm_request_irq(&pdev->dev, irq_num, mtk_dsi_irq,
+-			       IRQF_TRIGGER_NONE, dev_name(&pdev->dev), dsi);
+-	if (ret) {
+-		mipi_dsi_host_unregister(&dsi->host);
+-		return dev_err_probe(&pdev->dev, ret, "Failed to request DSI irq\n");
+-	}
+-
+-	dsi->bridge.of_node = dev->of_node;
+-	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
+-
+ 	return 0;
+ }
+ 
+@@ -1284,6 +1418,17 @@
+ 	.reg_shadow_dbg_off = 0x190
+ };
+ 
++static const struct mtk_dsi_driver_data mt6878_dsi_driver_data = {
++	.reg_cmdq_off = 0xd00,
++	.reg_vm_cmd_off = 0x200,
++	.reg_shadow_dbg_off = 0xc00,
++	.has_shadow_ctl = true,
++	.has_size_ctl = true,
++	.cmdq_long_packet_ctl = true,
++	.support_per_frame_lp = true,
++	.buffer_size = 1554,
++};
++
+ static const struct mtk_dsi_driver_data mt8183_dsi_driver_data = {
+ 	.reg_cmdq_off = 0x200,
+ 	.reg_vm_cmd_off = 0x130,
+@@ -1312,6 +1457,7 @@
+ 
+ static const struct of_device_id mtk_dsi_of_match[] = {
+ 	{ .compatible = "mediatek,mt2701-dsi", .data = &mt2701_dsi_driver_data },
++	{ .compatible = "mediatek,mt6878-dsi", .data = &mt6878_dsi_driver_data },
+ 	{ .compatible = "mediatek,mt8167-dsi", .data = &mt2701_dsi_driver_data },
+ 	{ .compatible = "mediatek,mt8173-dsi", .data = &mt8173_dsi_driver_data },
+ 	{ .compatible = "mediatek,mt8183-dsi", .data = &mt8183_dsi_driver_data },
+--- a/drivers/gpu/drm/panel/Kconfig
++++ b/drivers/gpu/drm/panel/Kconfig
+@@ -1065,6 +1065,20 @@
+ 	  Say Y here if you want to be able to access the Samsung
+ 	  S6E63M0 panel using DSI.
+ 
++config DRM_PANEL_SAMSUNG_S6E8FC3X02
++	tristate "Samsung S6E8FC3X02 DSI video mode panel"
++	depends on OF && GPIOLIB
++	depends on DRM_MIPI_DSI
++	depends on BACKLIGHT_CLASS_DEVICE
++	select DRM_DISPLAY_DSC_HELPER
++	select DRM_DISPLAY_HELPER
++	help
++	  Say Y or M here for AMOLED panels with the Samsung S6E8FC3X02
++	  display driver IC, as in the CMF Phone 1.
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called panel-samsung-s6e8fc3x02.
++
+ config DRM_PANEL_SAMSUNG_S6E8AA0
+ 	tristate "Samsung S6E8AA0 DSI video mode panel"
+ 	depends on OF
+--- a/drivers/gpu/drm/panel/Makefile
++++ b/drivers/gpu/drm/panel/Makefile
+@@ -105,6 +105,7 @@
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E63M0_DSI) += panel-samsung-s6e63m0-dsi.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E88A0_AMS427AP24) += panel-samsung-s6e88a0-ams427ap24.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E88A0_AMS452EF01) += panel-samsung-s6e88a0-ams452ef01.o
++obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E8FC3X02) += panel-samsung-s6e8fc3x02.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E8AA0) += panel-samsung-s6e8aa0.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E8AA5X01_AMS561RA01) += panel-samsung-s6e8aa5x01-ams561ra01.o
+ obj-$(CONFIG_DRM_PANEL_SAMSUNG_S6E8FC0) += panel-samsung-s6e8fc0-m1906f9.o
+--- a/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi.c
+@@ -181,6 +181,7 @@
+ 
+ static const struct of_device_id mtk_mipi_tx_match[] = {
+ 	{ .compatible = "mediatek,mt2701-mipi-tx", .data = &mt2701_mipitx_data },
++	{ .compatible = "mediatek,mt6878-mipi-tx", .data = &mt6878_mipitx_data },
+ 	{ .compatible = "mediatek,mt8173-mipi-tx", .data = &mt8173_mipitx_data },
+ 	{ .compatible = "mediatek,mt8183-mipi-tx", .data = &mt8183_mipitx_data },
+ 	{ .compatible = "mediatek,mt8196-mipi-tx", .data = &mt8196_mipitx_data },
+--- a/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi.h
+@@ -40,6 +40,7 @@
+ 					  unsigned long parent_rate);
+ 
+ extern const struct mtk_mipitx_data mt2701_mipitx_data;
++extern const struct mtk_mipitx_data mt6878_mipitx_data;
+ extern const struct mtk_mipitx_data mt8173_mipitx_data;
+ extern const struct mtk_mipitx_data mt8183_mipitx_data;
+ extern const struct mtk_mipitx_data mt8196_mipitx_data;
+--- a/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt8196.c
++++ b/drivers/phy/mediatek/phy-mtk-mipi-dsi-mt8196.c
+@@ -44,6 +44,11 @@
+ #define MIPITX_PLL_CON4		0x003c
+ #define RG_DSI_PLL_IBIAS		GENMASK(11, 10)
+ 
++#define MIPITX_PHY_SEL0		0x0040
++#define MIPITX_LPRX0_LN_SEL		GENMASK(7, 4)
++#define MIPITX_LPRX1_LN_SEL		GENMASK(11, 8)
++#define MIPITX_LPRX1_LN_NONE		5
++
+ #define MIPITX_D2_SW_CTL_EN	0x015c
+ #define MIPITX_D0_SW_CTL_EN	0x025c
+ #define MIPITX_CK_CKMODE_EN	0x0320
+@@ -178,6 +183,18 @@
+ 	mtk_phy_set_bits(base + MIPITX_CK_CKMODE_EN, DSI_CK_CKMODE_EN);
+ }
+ 
++/* As above, and the lane that receives in the turnaround has to be chosen */
++static void mt6878_mipi_tx_power_on_signal(struct phy *phy)
++{
++	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
++	void __iomem *base = mipi_tx->regs;
++
++	mtk_mipi_tx_power_on_signal(phy);
++
++	mtk_phy_update_field(base + MIPITX_PHY_SEL0, MIPITX_LPRX0_LN_SEL, 0);
++	mtk_phy_update_field(base + MIPITX_PHY_SEL0, MIPITX_LPRX1_LN_SEL, MIPITX_LPRX1_LN_NONE);
++}
++
+ static void mtk_mipi_tx_power_off_signal(struct phy *phy)
+ {
+ 	struct mtk_mipi_tx *mipi_tx = phy_get_drvdata(phy);
+@@ -199,3 +216,9 @@
+ 	.mipi_tx_enable_signal = mtk_mipi_tx_power_on_signal,
+ 	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
+ };
++
++const struct mtk_mipitx_data mt6878_mipitx_data = {
++	.mipi_tx_clk_ops = &mtk_mipi_tx_pll_ops,
++	.mipi_tx_enable_signal = mt6878_mipi_tx_power_on_signal,
++	.mipi_tx_disable_signal = mtk_mipi_tx_power_off_signal,
++};
+--- a/drivers/soc/mediatek/mtk-mmsys.c
++++ b/drivers/soc/mediatek/mtk-mmsys.c
+@@ -14,6 +14,7 @@
+ #include <linux/soc/mediatek/mtk-mmsys.h>
+ 
+ #include "mtk-mmsys.h"
++#include "mt6878-mmsys.h"
+ #include "mt8167-mmsys.h"
+ #include "mt8173-mmsys.h"
+ #include "mt8183-mmsys.h"
+@@ -53,6 +54,17 @@
+ 	.clk_driver = "clk-mt6797-mm",
+ };
+ 
++static const struct mtk_mmsys_driver_data mt6878_mmsys_driver_data = {
++	.clk_driver = "clk-mt6878-mm",
++	.routes = mmsys_mt6878_routing_table,
++	.num_routes = ARRAY_SIZE(mmsys_mt6878_routing_table),
++	.sw0_rst_offset = MT6878_MMSYS_SW0_RST_B,
++	.num_resets = 64,
++	.ddp_resets = MT6878_MMSYS_SW0_RST_DDP,
++	.routes_start = MT6878_DISP_REG_OVL_BG_CB0_MOUT_EN,
++	.routes_end = MT6878_DISP_REG_ROUTES_END,
++};
++
+ static const struct mtk_mmsys_driver_data mt8167_mmsys_driver_data = {
+ 	.clk_driver = "clk-mt8167-mm",
+ 	.routes = mt8167_mmsys_routing_table,
+@@ -215,6 +227,24 @@
+ }
+ EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_disconnect);
+ 
++/* bring the display blocks and the routes from the state of the bootloader to a known one */
++void mtk_mmsys_ddp_reset(struct device *dev)
++{
++	struct mtk_mmsys *mmsys = dev_get_drvdata(dev);
++	u32 addr;
++
++	if (!mmsys->data->routes_end)
++		return;
++
++	writel(~mmsys->data->ddp_resets, mmsys->regs + mmsys->data->sw0_rst_offset);
++	usleep_range(20, 50);
++	writel(~0, mmsys->regs + mmsys->data->sw0_rst_offset);
++
++	for (addr = mmsys->data->routes_start; addr <= mmsys->data->routes_end; addr += 4)
++		writel(0, mmsys->regs + addr);
++}
++EXPORT_SYMBOL_GPL(mtk_mmsys_ddp_reset);
++
+ void mtk_mmsys_merge_async_config(struct device *dev, int idx, int width, int height,
+ 				  struct cmdq_pkt *cmdq_pkt)
+ {
+@@ -463,6 +493,7 @@
+ 	{ .compatible = "mediatek,mt6779-mmsys", .data = &mt6779_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt6795-mmsys", .data = &mt6795_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt6797-mmsys", .data = &mt6797_mmsys_driver_data },
++	{ .compatible = "mediatek,mt6878-mmsys", .data = &mt6878_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt8167-mmsys", .data = &mt8167_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt8173-mmsys", .data = &mt8173_mmsys_driver_data },
+ 	{ .compatible = "mediatek,mt8183-mmsys", .data = &mt8183_mmsys_driver_data },
+--- a/drivers/soc/mediatek/mtk-mmsys.h
++++ b/drivers/soc/mediatek/mtk-mmsys.h
+@@ -132,6 +132,10 @@
+  *             Please notice that this value has to be set to 1 (minimum) if
+  *             ETHDR is bypassed, otherwise MIXER could wait too long and causing
+  *             underflow.
++ * @ddp_resets: The resets of the display blocks in the first reset register, for
++ *              mtk_mmsys_ddp_reset().
++ * @routes_start: First register of the routes, for mtk_mmsys_ddp_reset() too.
++ * @routes_end: Last register of the routes.
+  *
+  * Each MMSYS (multi-media system) may have different settings, they may use
+  * different clock sources, mux settings, reset control ...etc., and these
+@@ -146,6 +150,9 @@
+ 	const u32 num_resets;
+ 	const bool is_vppsys;
+ 	const u8 vsync_len;
++	const u32 ddp_resets;
++	const u16 routes_start;
++	const u16 routes_end;
+ };
+ 
+ /*
+--- a/drivers/soc/mediatek/mtk-mutex.c
++++ b/drivers/soc/mediatek/mtk-mutex.c
+@@ -49,6 +49,21 @@
+ 
+ #define INT_MUTEX				BIT(1)
+ 
++#define MT6878_MUTEX_MOD_DISP_OVL0_2L		0
++#define MT6878_MUTEX_MOD_DISP_OVL1_2L		1
++#define MT6878_MUTEX_MOD_DISP_OVL2_2L		2
++#define MT6878_MUTEX_MOD_DISP_COLOR0		9
++#define MT6878_MUTEX_MOD_DISP_CCORR0		10
++#define MT6878_MUTEX_MOD_DISP_AAL0		12
++#define MT6878_MUTEX_MOD_DISP_GAMMA0		13
++#define MT6878_MUTEX_MOD_DISP_POSTMASK0		14
++#define MT6878_MUTEX_MOD_DISP_DITHER0		15
++#define MT6878_MUTEX_MOD_DISP_DSC0		23
++#define MT6878_MUTEX_MOD_DISP_DSI0		25
++
++#define MT6878_MUTEX_SOF_DSI0			1
++#define MT6878_MUTEX_EOF_DSI0			(MT6878_MUTEX_SOF_DSI0 << 6)
++
+ #define MT8186_MUTEX_MOD_DISP_OVL0		0
+ #define MT8186_MUTEX_MOD_DISP_OVL0_2L		1
+ #define MT8186_MUTEX_MOD_DISP_RDMA0		2
+@@ -356,6 +371,8 @@
+ 	const u16 mutex_mod1_reg;
+ 	const u16 mutex_sof_reg;
+ 	const bool no_clk;
++	/* the output is one of the modules too, next to being the source of the frame signals */
++	const bool output_mod;
+ };
+ 
+ struct mtk_mutex_ctx {
+@@ -455,6 +472,20 @@
+ 	[MUTEX_MOD_IDX_MDP_CCORR0] = MT8183_MUTEX_MOD_MDP_CCORR0,
+ };
+ 
++static const u8 mt6878_mutex_mod[DDP_COMPONENT_ID_MAX] = {
++	[DDP_COMPONENT_AAL0] = MT6878_MUTEX_MOD_DISP_AAL0,
++	[DDP_COMPONENT_CCORR] = MT6878_MUTEX_MOD_DISP_CCORR0,
++	[DDP_COMPONENT_COLOR0] = MT6878_MUTEX_MOD_DISP_COLOR0,
++	[DDP_COMPONENT_DITHER0] = MT6878_MUTEX_MOD_DISP_DITHER0,
++	[DDP_COMPONENT_DSC0] = MT6878_MUTEX_MOD_DISP_DSC0,
++	[DDP_COMPONENT_DSI0] = MT6878_MUTEX_MOD_DISP_DSI0,
++	[DDP_COMPONENT_GAMMA] = MT6878_MUTEX_MOD_DISP_GAMMA0,
++	[DDP_COMPONENT_OVL_2L0] = MT6878_MUTEX_MOD_DISP_OVL0_2L,
++	[DDP_COMPONENT_OVL_2L1] = MT6878_MUTEX_MOD_DISP_OVL1_2L,
++	[DDP_COMPONENT_OVL_2L2] = MT6878_MUTEX_MOD_DISP_OVL2_2L,
++	[DDP_COMPONENT_POSTMASK0] = MT6878_MUTEX_MOD_DISP_POSTMASK0,
++};
++
+ static const u8 mt8186_mutex_mod[DDP_COMPONENT_ID_MAX] = {
+ 	[DDP_COMPONENT_AAL0] = MT8186_MUTEX_MOD_DISP_AAL0,
+ 	[DDP_COMPONENT_CCORR] = MT8186_MUTEX_MOD_DISP_CCORR0,
+@@ -692,6 +723,11 @@
+ 	[MUTEX_SOF_DPI0] = MT8183_MUTEX_SOF_DPI0 | MT8183_MUTEX_EOF_DPI0,
+ };
+ 
++static const u16 mt6878_mutex_sof[MUTEX_SOF_DSI3 + 1] = {
++	[MUTEX_SOF_SINGLE_MODE] = MUTEX_SOF_SINGLE_MODE,
++	[MUTEX_SOF_DSI0] = MT6878_MUTEX_SOF_DSI0 | MT6878_MUTEX_EOF_DSI0,
++};
++
+ static const u16 mt8186_mutex_sof[MUTEX_SOF_DSI3 + 1] = {
+ 	[MUTEX_SOF_SINGLE_MODE] = MUTEX_SOF_SINGLE_MODE,
+ 	[MUTEX_SOF_DSI0] = MT8186_MUTEX_SOF_DSI0 | MT8186_MUTEX_EOF_DSI0,
+@@ -781,6 +817,14 @@
+ 	.no_clk = true,
+ };
+ 
++static const struct mtk_mutex_data mt6878_mutex_driver_data = {
++	.mutex_mod = mt6878_mutex_mod,
++	.mutex_sof = mt6878_mutex_sof,
++	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
++	.mutex_sof_reg = MT8183_MUTEX0_SOF0,
++	.output_mod = true,
++};
++
+ static const struct mtk_mutex_data mt8186_mdp_mutex_driver_data = {
+ 	.mutex_mod_reg = MT8183_MUTEX0_MOD0,
+ 	.mutex_mod1_reg = MT8183_MUTEX0_MOD1,
+@@ -935,6 +979,13 @@
+ 	writel_relaxed(mtx->data->mutex_sof[sof_id],
+ 		       mtx->regs +
+ 		       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg, mutex->id));
++
++	if (mtx->data->output_mod) {
++		offset = DISP_REG_MUTEX_MOD(mtx, mtx->data->mutex_mod[id], mutex->id);
++		reg = readl_relaxed(mtx->regs + offset);
++		reg |= BIT(mtx->data->mutex_mod[id] % 32);
++		writel_relaxed(reg, mtx->regs + offset);
++	}
+ }
+ EXPORT_SYMBOL_GPL(mtk_mutex_add_comp);
+ 
+@@ -962,7 +1013,9 @@
+ 			       mtx->regs +
+ 			       DISP_REG_MUTEX_SOF(mtx->data->mutex_sof_reg,
+ 						  mutex->id));
+-		break;
++		if (!mtx->data->output_mod)
++			break;
++		fallthrough;
+ 	default:
+ 		offset = DISP_REG_MUTEX_MOD(mtx, mtx->data->mutex_mod[id], mutex->id);
+ 		mod_id = mtx->data->mutex_mod[id] % 32;
+@@ -1134,6 +1187,7 @@
+ 	{ .compatible = "mediatek,mt2701-disp-mutex", .data = &mt2701_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt2712-disp-mutex", .data = &mt2712_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt6795-disp-mutex", .data = &mt6795_mutex_driver_data },
++	{ .compatible = "mediatek,mt6878-disp-mutex", .data = &mt6878_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8167-disp-mutex", .data = &mt8167_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8173-disp-mutex", .data = &mt8173_mutex_driver_data },
+ 	{ .compatible = "mediatek,mt8183-disp-mutex", .data = &mt8183_mutex_driver_data },
+--- a/include/linux/soc/mediatek/mtk-mmsys.h
++++ b/include/linux/soc/mediatek/mtk-mmsys.h
+@@ -88,6 +88,8 @@
+ 			   enum mtk_ddp_comp_id cur,
+ 			   enum mtk_ddp_comp_id next);
+ 
++void mtk_mmsys_ddp_reset(struct device *dev);
++
+ void mtk_mmsys_ddp_disconnect(struct device *dev,
+ 			      enum mtk_ddp_comp_id cur,
+ 			      enum mtk_ddp_comp_id next);

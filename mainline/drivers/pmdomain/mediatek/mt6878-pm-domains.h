@@ -6,11 +6,16 @@
 #include <dt-bindings/power/mediatek,mt6878-power.h>
 
 /*
- * MT6878 power domain support. Only the domains of the radios (Wi-Fi, Bluetooth, GNSS, FM) and
- * of the audio front end so far. The others stay as the bootloader set them.
+ * MT6878 power domain support. Only the domains of the radios (Wi-Fi, Bluetooth, GNSS, FM), of
+ * the audio front end and of the display so far. The others stay as the bootloader set them.
  */
 
 /* TOP_AXI registers */
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_SET		0x0c14
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_CLR		0x0c18
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_RDY		0x0c1c
+#define MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_DISP		(BIT(0) | BIT(1) | BIT(18))
+
 #define MT6878_TOP_AXI_PROT_EN_INFRASYS_STA_0_SET	0x0c44
 #define MT6878_TOP_AXI_PROT_EN_INFRASYS_STA_0_CLR	0x0c48
 #define MT6878_TOP_AXI_PROT_EN_INFRASYS_STA_0_RDY	0x0c4c
@@ -88,6 +93,28 @@ static const struct scpsys_domain_data scpsys_domain_data_mt6878[] = {
 					MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_CLR,
 					MT6878_TOP_AXI_PROT_EN_PERISYS_STA_0_RDY),
 		},
+	},
+	[MT6878_POWER_DOMAIN_DISP] = {
+		.name = "disp",
+		.sta_mask = MT6878_PWR_ACK,
+		.sta2nd_mask = MT6878_PWR_ACK_2ND,
+		.ctl_offs = 0xe70,
+		.pwr_sta_offs = 0xe70,
+		.pwr_sta2nd_offs = 0xe70,
+		.sram_pdn_bits = BIT(8),
+		.sram_pdn_ack_bits = BIT(12),
+		.bp_cfg = {
+			BUS_PROT_WR_IGN(INFRA,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_DISP,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_SET,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_CLR,
+					MT6878_TOP_AXI_PROT_EN_MMSYS_STA_0_RDY),
+		},
+		/*
+		 * Its reset closes the routes between the display blocks for the kernel, and only
+		 * the firmware can open them again, through the command engine (GCE).
+		 */
+		.caps = MTK_SCPD_ALWAYS_ON,
 	},
 };
 
