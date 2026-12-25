@@ -76,11 +76,6 @@ def main():
             tbl = bytearray(d[h["tbl_off"]:h["tbl_off"] + h["tbl_size"]])
         out = bytes(hdr) + pad(new) + pad(d[h["dtb_off"]:h["dtb_off"] + h["dtb_size"]])
         out += pad(bytes(tbl)) + pad(d[h["bc_off"]:h["bc_off"] + h["bootconfig"]])
-        # keep only non-zero trailer data (e.g. AVB footer); drop raw-partition zero padding
-        if len(d) > h["end"]:
-            tail = d[h["end"]:]
-            if any(tail):
-                out += tail
         open(sys.argv[4], "wb").write(out)
         h2 = parse(out)
         rd2 = out[h2["rd_off"]:h2["rd_off"] + h2["rd_size"]]

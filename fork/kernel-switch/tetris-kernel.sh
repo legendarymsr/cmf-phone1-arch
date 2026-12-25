@@ -814,7 +814,8 @@ bootmenu_present() { # bootmenu_present <vendor_boot image>: 0 if its ramdisk ha
     [[ -f $1 ]] || return 1
     t=$(mktemp -d)
     if python3 "$BM_VBTOOL" extract "$1" "$t/rd" 2>/dev/null && rd_decompress "$t/rd" "$t/cpio" 2>/dev/null; then
-        cpio -t --quiet < "$t/cpio" 2>/dev/null | grep -qEx '(\./)?bin/tetris-bootpick' && rc=0
+        cpio -t --quiet < "$t/cpio" > "$t/list" 2>/dev/null || true
+        grep -qEx '(\./)?bin/tetris-bootpick' "$t/list" && rc=0
     fi
     rm -rf "$t"
     return $rc
