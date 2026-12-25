@@ -470,10 +470,10 @@ index 000000000..246aafc90
 +    };
 diff --git a/Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml b/Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml
 new file mode 100644
-index 000000000..e87852fee
+index 000000000..4c4b876db
 --- /dev/null
 +++ b/Documentation/devicetree/bindings/mfd/mediatek,mt6375.yaml
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,229 @@
 +# SPDX-License-Identifier: GPL-2.0-only OR BSD-2-Clause
 +%YAML 1.2
 +---
@@ -559,6 +559,14 @@ index 000000000..e87852fee
 +          - const: fl_chg_tout
 +          - const: fl_wdt
 +
++      io-channels:
++        maxItems: 2
++
++      io-channel-names:
++        items:
++          - const: vbus
++          - const: ibus
++
 +      monitored-battery:
 +        description: |
 +          simple-battery node; constant-charge-voltage-max-microvolt,
@@ -594,22 +602,46 @@ index 000000000..e87852fee
 +      - compatible
 +      - "#io-channel-cells"
 +
++  auxadc:
++    type: object
++    additionalProperties: false
++    description: |
++      Housekeeping (HK) AUXADC for battery sense voltage (BATSNS), battery
++      NTC thermistor (BATON) and reference voltage (VREF); channel numbers
++      as in dt-bindings/iio/adc/mediatek,mt6375-auxadc.h.
++
++    properties:
++      compatible:
++        const: mediatek,mt6375-auxadc
++
++      "#io-channel-cells":
++        const: 1
++
++    required:
++      - compatible
++      - "#io-channel-cells"
++
 +  gauge:
 +    type: object
 +    additionalProperties: false
 +    description: |
 +      Fuel gauge: current over the sense resistor and its coulomb counter;
-+      the battery voltage comes from the ADC.
++      the battery voltage comes from the charger ADC and battery temperature
++      from the HK AUXADC BATON channel.
 +
 +    properties:
 +      compatible:
 +        const: mediatek,mt6375-gauge
 +
 +      io-channels:
-+        maxItems: 1
++        minItems: 1
++        maxItems: 2
 +
 +      io-channel-names:
-+        const: vbat
++        minItems: 1
++        items:
++          - const: vbat
++          - const: baton
 +
 +      monitored-battery:
 +        description: |
@@ -1006,6 +1038,53 @@ index d03e4a925..72870d7d1 100644
        - mediatek,mt6893-power-controller
        - mediatek,mt8167-power-controller
        - mediatek,mt8173-power-controller
+diff --git a/Documentation/devicetree/bindings/power/supply/southchip,sc8541.yaml b/Documentation/devicetree/bindings/power/supply/southchip,sc8541.yaml
+new file mode 100644
+index 000000000..3a9920f56
+--- /dev/null
++++ b/Documentation/devicetree/bindings/power/supply/southchip,sc8541.yaml
+@@ -0,0 +1,41 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/power/supply/southchip,sc8541.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: Southchip SC8541 switched-capacitor charge pump
++
++maintainers:
++  - CMF Phone 1 (Tetris) port
++
++properties:
++  compatible:
++    const: southchip,sc8541
++
++  reg:
++    const: 0x6a
++
++  interrupts:
++    maxItems: 1
++
++required:
++  - compatible
++  - reg
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/interrupt-controller/irq.h>
++
++    i2c {
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        charger@6a {
++            compatible = "southchip,sc8541";
++            reg = <0x6a>;
++            interrupts-extended = <&pio 12 IRQ_TYPE_EDGE_FALLING>;
++        };
++    };
 diff --git a/Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml b/Documentation/devicetree/bindings/regulator/mediatek,mt6369-regulator.yaml
 new file mode 100644
 index 000000000..3798ddec0
@@ -2076,6 +2155,26 @@ index 000000000..0eb9b7a80
 +#define MT6375_ADC_SBU1		14
 +#define MT6375_ADC_SBU2		15
 +#define MT6375_ADC_MAX		16
++
++#endif
+diff --git a/include/dt-bindings/iio/adc/mediatek,mt6375-auxadc.h b/include/dt-bindings/iio/adc/mediatek,mt6375-auxadc.h
+new file mode 100644
+index 000000000..e3bb00d94
+--- /dev/null
++++ b/include/dt-bindings/iio/adc/mediatek,mt6375-auxadc.h
+@@ -0,0 +1,14 @@
++/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
++/*
++ * Channels of the MT6375 housekeeping (HK) AUXADC, for io-channels of its consumers.
++ * Channel indices match the vendor dt-bindings/iio/adc/mediatek,mt6375_auxadc.h.
++ */
++
++#ifndef _DT_BINDINGS_IIO_ADC_MEDIATEK_MT6375_AUXADC_H
++#define _DT_BINDINGS_IIO_ADC_MEDIATEK_MT6375_AUXADC_H
++
++#define MT6375_AUXADC_BATSNS	0
++#define MT6375_AUXADC_BATON	1
++#define MT6375_AUXADC_VREF	4
 +
 +#endif
 diff --git a/include/dt-bindings/power/mediatek,mt6878-power.h b/include/dt-bindings/power/mediatek,mt6878-power.h

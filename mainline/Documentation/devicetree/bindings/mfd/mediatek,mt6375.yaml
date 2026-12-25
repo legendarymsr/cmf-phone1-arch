@@ -83,6 +83,14 @@ properties:
           - const: fl_chg_tout
           - const: fl_wdt
 
+      io-channels:
+        maxItems: 2
+
+      io-channel-names:
+        items:
+          - const: vbus
+          - const: ibus
+
       monitored-battery:
         description: |
           simple-battery node; constant-charge-voltage-max-microvolt,
@@ -118,22 +126,46 @@ properties:
       - compatible
       - "#io-channel-cells"
 
+  auxadc:
+    type: object
+    additionalProperties: false
+    description: |
+      Housekeeping (HK) AUXADC for battery sense voltage (BATSNS), battery
+      NTC thermistor (BATON) and reference voltage (VREF); channel numbers
+      as in dt-bindings/iio/adc/mediatek,mt6375-auxadc.h.
+
+    properties:
+      compatible:
+        const: mediatek,mt6375-auxadc
+
+      "#io-channel-cells":
+        const: 1
+
+    required:
+      - compatible
+      - "#io-channel-cells"
+
   gauge:
     type: object
     additionalProperties: false
     description: |
       Fuel gauge: current over the sense resistor and its coulomb counter;
-      the battery voltage comes from the ADC.
+      the battery voltage comes from the charger ADC and battery temperature
+      from the HK AUXADC BATON channel.
 
     properties:
       compatible:
         const: mediatek,mt6375-gauge
 
       io-channels:
-        maxItems: 1
+        minItems: 1
+        maxItems: 2
 
       io-channel-names:
-        const: vbat
+        minItems: 1
+        items:
+          - const: vbat
+          - const: baton
 
       monitored-battery:
         description: |

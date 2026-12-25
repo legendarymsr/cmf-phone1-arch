@@ -19,6 +19,7 @@
 #include "mt6878.dtsi"
 #include "mt6878-thermal.dtsi"
 #include "tetris-mt6375.dtsi"
+#include "tetris-sc8541-chg.dtsi"
 #include "tetris-pmic.dtsi"
 #include "tetris-hl5280-audioswitch.dtsi"
 #include "tetris-aw88261-speaker.dtsi"

@@ -68,6 +68,7 @@ struct mt6375_gauge {
 	struct device *dev;
 	struct regmap *regmap;
 	struct iio_channel *vbat;
+	struct iio_channel *baton;
 	struct power_supply *psy;
 	struct power_supply_battery_info *info;
 	struct delayed_work work;
@@ -142,6 +143,68 @@ static int mt6375_gauge_vbat(struct mt6375_gauge *g, int *uv)
 		return ret;
 	*uv = mv * 1000;
 	return 0;
+}
+
+
+/*
+ * Battery NTC thermistor conversion from vendor mtk_battery_table.h (BAT_NTC_10 = 1)
+ * and mt6878_battery_prop.dtsi: 10 kOhm NTC at 25 C with 24 kOhm pull-up to 1840 mV.
+ */
+#define MT6375_RBAT_PULL_UP_R		24000
+#define MT6375_RBAT_PULL_UP_MV		1840
+
+static const struct {
+	int temp_c;
+	int res_ohm;
+} mt6375_ntc_table[] = {
+	{ -40, 195652 }, { -35, 148171 }, { -30, 113347 }, { -25,  87559 },
+	{ -20,  68237 }, { -15,  53650 }, { -10,  42506 }, {  -5,  33892 },
+	{   0,  27219 }, {   5,  22021 }, {  10,  17926 }, {  15,  14674 },
+	{  20,  12081 }, {  25,  10000 }, {  30,   8315 }, {  35,   6948 },
+	{  40,   5834 }, {  45,   4917 }, {  50,   4161 }, {  55,   3535 },
+	{  60,   3014 }, {  65,   2586 }, {  70,   2227 }, {  75,   1924 },
+};
+
+static int mt6375_gauge_temp(struct mt6375_gauge *g, int *temp_decideg)
+{
+	int mv, delta_mv, res, i, ret;
+
+	if (!g->baton)
+		return -ENODATA;
+
+	ret = iio_read_channel_processed(g->baton, &mv);
+	if (ret < 0)
+		return ret;
+	if (mv < 0)
+		mv = 0;
+
+	delta_mv = MT6375_RBAT_PULL_UP_MV - mv;
+	if (delta_mv <= 0)
+		delta_mv = 1;
+	res = (int)div_s64((s64)MT6375_RBAT_PULL_UP_R * mv, delta_mv);
+
+	if (res >= mt6375_ntc_table[0].res_ohm) {
+		*temp_decideg = mt6375_ntc_table[0].temp_c * 10;
+		return 0;
+	}
+	if (res <= mt6375_ntc_table[ARRAY_SIZE(mt6375_ntc_table) - 1].res_ohm) {
+		*temp_decideg = mt6375_ntc_table[ARRAY_SIZE(mt6375_ntc_table) - 1].temp_c * 10;
+		return 0;
+	}
+
+	for (i = 1; i < ARRAY_SIZE(mt6375_ntc_table); i++) {
+		if (res >= mt6375_ntc_table[i].res_ohm) {
+			int r1 = mt6375_ntc_table[i - 1].res_ohm;
+			int r2 = mt6375_ntc_table[i].res_ohm;
+			int t1 = mt6375_ntc_table[i - 1].temp_c * 10;
+			int t2 = mt6375_ntc_table[i].temp_c * 10;
+
+			*temp_decideg = t1 + (r1 - res) * (t2 - t1) / (r1 - r2);
+			return 0;
+		}
+	}
+
+	return -ERANGE;
 }
 
 static int mt6375_gauge_ocv_charge(struct mt6375_gauge *g, int vbat_uv, int ua, s64 *uah)
@@ -258,6 +321,7 @@ static const enum power_supply_property mt6375_gauge_props[] = {
 	POWER_SUPPLY_PROP_TECHNOLOGY,
 	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 	POWER_SUPPLY_PROP_CURRENT_NOW,
+	POWER_SUPPLY_PROP_TEMP,
 	POWER_SUPPLY_PROP_CAPACITY,
 	POWER_SUPPLY_PROP_CHARGE_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL,
@@ -300,6 +364,9 @@ static int mt6375_gauge_get(struct power_supply *psy, enum power_supply_property
 		break;
 	case POWER_SUPPLY_PROP_CURRENT_NOW:
 		ret = mt6375_gauge_current(g, &val->intval);
+		break;
+	case POWER_SUPPLY_PROP_TEMP:
+		ret = mt6375_gauge_temp(g, &val->intval);
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
 		mutex_lock(&g->lock);
@@ -364,6 +431,14 @@ static int mt6375_gauge_probe(struct platform_device *pdev)
 	g->vbat = devm_iio_channel_get(dev, "vbat");
 	if (IS_ERR(g->vbat))
 		return dev_err_probe(dev, PTR_ERR(g->vbat), "no vbat channel\n");
+
+	g->baton = devm_iio_channel_get(dev, "baton");
+	if (IS_ERR(g->baton)) {
+		ret = PTR_ERR(g->baton);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		g->baton = NULL;
+	}
 
 	cfg.drv_data = g;
 	cfg.fwnode = dev_fwnode(dev);

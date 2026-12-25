@@ -16,6 +16,7 @@
 
 #include <linux/bitfield.h>
 #include <linux/delay.h>
+#include <linux/iio/consumer.h>
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/linear_range.h>
@@ -122,6 +123,8 @@ static const u32 mt6375_otg_cc_ua[] = {
 struct mt6375_chg {
 	struct device *dev;
 	struct regmap *regmap;
+	struct iio_channel *vbus;
+	struct iio_channel *ibus;
 	struct regmap_field *fields[F_MAX];
 	struct power_supply *psy;
 	struct power_supply_desc psy_desc;
@@ -451,6 +454,28 @@ static int mt6375_psy_get(struct power_supply *psy, enum power_supply_property p
 	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
 		ret = mt6375_get_range(chg, R_IEOC, &v);
 		break;
+	case POWER_SUPPLY_PROP_VOLTAGE_NOW: {
+		int mv;
+
+		if (!chg->vbus)
+			return -ENODATA;
+		ret = iio_read_channel_processed(chg->vbus, &mv);
+		if (ret < 0)
+			return ret;
+		val->intval = mv * 1000;
+		return 0;
+	}
+	case POWER_SUPPLY_PROP_CURRENT_NOW: {
+		int ma;
+
+		if (!chg->ibus)
+			return -ENODATA;
+		ret = iio_read_channel_processed(chg->ibus, &ma);
+		if (ret < 0)
+			return ret;
+		val->intval = ma * 1000;
+		return 0;
+	}
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		val->intval = chg->usb_type;
 		return 0;
@@ -500,6 +525,8 @@ static int mt6375_psy_writeable(struct power_supply *psy, enum power_supply_prop
 
 static const enum power_supply_property mt6375_psy_props[] = {
 	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_VOLTAGE_NOW,
+	POWER_SUPPLY_PROP_CURRENT_NOW,
 	POWER_SUPPLY_PROP_STATUS,
 	POWER_SUPPLY_PROP_CHARGE_TYPE,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
@@ -617,6 +644,21 @@ static int mt6375_chg_probe(struct platform_device *pdev)
 			return dev_err_probe(dev, PTR_ERR(chg->fields[i]), "regmap field %d\n", i);
 	}
 
+	chg->vbus = devm_iio_channel_get(dev, "vbus");
+	if (IS_ERR(chg->vbus)) {
+		ret = PTR_ERR(chg->vbus);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		chg->vbus = NULL;
+	}
+	chg->ibus = devm_iio_channel_get(dev, "ibus");
+	if (IS_ERR(chg->ibus)) {
+		ret = PTR_ERR(chg->ibus);
+		if (ret == -EPROBE_DEFER)
+			return ret;
+		chg->ibus = NULL;
+	}
+
 	chg->psy_desc.name = "mt6375-charger";
 	chg->psy_desc.type = POWER_SUPPLY_TYPE_USB;
 	chg->psy_desc.properties = mt6375_psy_props;
@@ -688,4 +730,7 @@ static struct platform_driver mt6375_chg_driver = {
 module_platform_driver(mt6375_chg_driver);
 
 MODULE_DESCRIPTION("MediaTek MT6375 charger (CMF Phone 1)");
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
+MODULE_IMPORT_NS("IIO_CONSUMER");
+#endif
 MODULE_LICENSE("GPL");

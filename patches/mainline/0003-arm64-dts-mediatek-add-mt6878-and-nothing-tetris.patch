@@ -12,10 +12,10 @@ index a86fb313b..9ed7e8715 100644
  dtb-$(CONFIG_ARCH_MEDIATEK) += mt7622-rfb1.dtb
 diff --git a/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
 new file mode 100644
-index 000000000..71521033a
+index 000000000..6f48a3952
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/mt6878-nothing-tetris.dts
-@@ -0,0 +1,371 @@
+@@ -0,0 +1,372 @@
 +// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 +/*
 + * CMF Phone 1 (Nothing, codename Tetris), MediaTek MT6878.
@@ -37,6 +37,7 @@ index 000000000..71521033a
 +#include "mt6878.dtsi"
 +#include "mt6878-thermal.dtsi"
 +#include "tetris-mt6375.dtsi"
++#include "tetris-sc8541-chg.dtsi"
 +#include "tetris-pmic.dtsi"
 +#include "tetris-hl5280-audioswitch.dtsi"
 +#include "tetris-aw88261-speaker.dtsi"
@@ -2054,10 +2055,10 @@ index 000000000..d518cbba9
 +};
 diff --git a/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi b/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi
 new file mode 100644
-index 000000000..72e9a92f5
+index 000000000..028177ef9
 --- /dev/null
 +++ b/arch/arm64/boot/dts/mediatek/tetris-mt6375.dtsi
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,143 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * CMF Phone 1 (Tetris): MT6375 SubPMIC on I2C5, for the mainline-style drivers in
@@ -2087,6 +2088,7 @@ index 000000000..72e9a92f5
 + * value. The sense resistor is the vendor's r-fg-value 2 (20 mOhm), car-tune 1.0.
 + */
 +#include <dt-bindings/iio/adc/mediatek,mt6375-adc.h>
++#include <dt-bindings/iio/adc/mediatek,mt6375-auxadc.h>
 +#include <dt-bindings/interrupt-controller/irq.h>
 +#include <dt-bindings/usb/pd.h>
 +
@@ -2123,10 +2125,16 @@ index 000000000..72e9a92f5
 +			#io-channel-cells = <1>;
 +		};
 +
++		mt6375_auxadc: auxadc {
++			compatible = "mediatek,mt6375-auxadc";
++			#io-channel-cells = <1>;
++		};
++
 +		gauge {
 +			compatible = "mediatek,mt6375-gauge";
-+			io-channels = <&mt6375_adc MT6375_ADC_VBAT>;
-+			io-channel-names = "vbat";
++			io-channels = <&mt6375_adc MT6375_ADC_VBAT>,
++				      <&mt6375_auxadc MT6375_AUXADC_BATON>;
++			io-channel-names = "vbat", "baton";
 +			monitored-battery = <&battery>;
 +		};
 +
@@ -2135,6 +2143,9 @@ index 000000000..72e9a92f5
 +			interrupts = <0>, <1>, <31>, <8>, <11>, <23>;
 +			interrupt-names = "fl_pwr_rdy", "fl_detach", "fl_bc12_dn",
 +					  "fl_vbus_ov", "fl_chg_tout", "fl_wdt";
++			io-channels = <&mt6375_adc MT6375_ADC_CHGVIN>,
++				      <&mt6375_adc MT6375_ADC_IBUS>;
++			io-channel-names = "vbus", "ibus";
 +			monitored-battery = <&battery>;
 +
 +			otg_vbus: usb-otg-vbus {
@@ -2160,6 +2171,11 @@ index 000000000..72e9a92f5
 +				try-power-role = "sink";
 +				source-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
 +								 PDO_FIXED_USB_COMM)>;
++				/*
++				 * Keep sink-pdos at 5 V until battery temp (mt6375-auxadc) and
++				 * SC8541 charge-pump telemetry are verified on live hardware.
++				 * Vendor Tetris PDOs: 5V/2A fixed, 9V/2A fixed, 3.3-11V/3A PPS.
++				 */
 +				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
 +							       PDO_FIXED_USB_COMM)>;
 +				op-sink-microwatt = <15000000>;
@@ -2343,12 +2359,35 @@ index 000000000..369e5c96b
 +		enable-gpios = <&pio 74 GPIO_ACTIVE_HIGH>;
 +	};
 +};
+diff --git a/arch/arm64/boot/dts/mediatek/tetris-sc8541-chg.dtsi b/arch/arm64/boot/dts/mediatek/tetris-sc8541-chg.dtsi
+new file mode 100644
+index 000000000..c165ba27b
+--- /dev/null
++++ b/arch/arm64/boot/dts/mediatek/tetris-sc8541-chg.dtsi
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * CMF Phone 1 (Tetris): Southchip SC8541 charge pump on I2C11 at 0x6a.
++ * Vendor DTS: arch/arm64/boot/dts/mediatek/sc8541.dtsi (intr_gpio = <&pio 12 IRQ_TYPE_EDGE_FALLING>).
++ */
++#include <dt-bindings/interrupt-controller/irq.h>
++
++&i2c11 {
++	clock-frequency = <1000000>;
++	status = "okay";
++
++	sc8541: charger@6a {
++		compatible = "southchip,sc8541";
++		reg = <0x6a>;
++		interrupts-extended = <&pio 12 IRQ_TYPE_EDGE_FALLING>;
++	};
++};
 diff --git a/arch/arm64/configs/tetris.config b/arch/arm64/configs/tetris.config
 new file mode 100644
-index 000000000..dbf8966d1
+index 000000000..5645ae1d5
 --- /dev/null
 +++ b/arch/arm64/configs/tetris.config
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,118 @@
 +# CMF Phone 1 (Tetris, MediaTek MT6878): on top of arm64 defconfig.
 +#   make ARCH=arm64 LLVM=1 defconfig tetris.config
 +CONFIG_ARCH_MEDIATEK=y
@@ -2372,7 +2411,9 @@ index 000000000..dbf8966d1
 +CONFIG_CHARGER_MT6375=m
 +CONFIG_IIO=y
 +CONFIG_MEDIATEK_MT6375_ADC=m
++CONFIG_MEDIATEK_MT6375_AUXADC=m
 +CONFIG_BATTERY_MT6375=m
++CONFIG_CHARGER_SC8541=m
 +CONFIG_INPUT_MISC=y
 +CONFIG_INPUT_RT6010_HAPTIC=m
 +CONFIG_INPUT_TOUCHSCREEN=y

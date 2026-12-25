@@ -27,6 +27,7 @@
  * value. The sense resistor is the vendor's r-fg-value 2 (20 mOhm), car-tune 1.0.
  */
 #include <dt-bindings/iio/adc/mediatek,mt6375-adc.h>
+#include <dt-bindings/iio/adc/mediatek,mt6375-auxadc.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/usb/pd.h>
 
@@ -63,10 +64,16 @@
 			#io-channel-cells = <1>;
 		};
 
+		mt6375_auxadc: auxadc {
+			compatible = "mediatek,mt6375-auxadc";
+			#io-channel-cells = <1>;
+		};
+
 		gauge {
 			compatible = "mediatek,mt6375-gauge";
-			io-channels = <&mt6375_adc MT6375_ADC_VBAT>;
-			io-channel-names = "vbat";
+			io-channels = <&mt6375_adc MT6375_ADC_VBAT>,
+				      <&mt6375_auxadc MT6375_AUXADC_BATON>;
+			io-channel-names = "vbat", "baton";
 			monitored-battery = <&battery>;
 		};
 
@@ -75,6 +82,9 @@
 			interrupts = <0>, <1>, <31>, <8>, <11>, <23>;
 			interrupt-names = "fl_pwr_rdy", "fl_detach", "fl_bc12_dn",
 					  "fl_vbus_ov", "fl_chg_tout", "fl_wdt";
+			io-channels = <&mt6375_adc MT6375_ADC_CHGVIN>,
+				      <&mt6375_adc MT6375_ADC_IBUS>;
+			io-channel-names = "vbus", "ibus";
 			monitored-battery = <&battery>;
 
 			otg_vbus: usb-otg-vbus {
@@ -100,6 +110,11 @@
 				try-power-role = "sink";
 				source-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
 								 PDO_FIXED_USB_COMM)>;
+				/*
+				 * Keep sink-pdos at 5 V until battery temp (mt6375-auxadc) and
+				 * SC8541 charge-pump telemetry are verified on live hardware.
+				 * Vendor Tetris PDOs: 5V/2A fixed, 9V/2A fixed, 3.3-11V/3A PPS.
+				 */
 				sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE | PDO_FIXED_DATA_SWAP |
 							       PDO_FIXED_USB_COMM)>;
 				op-sink-microwatt = <15000000>;

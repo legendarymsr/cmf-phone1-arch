@@ -8,6 +8,7 @@ drivers/gpu/drm/panel/panel-samsung-s6e8fc3x02.ko
 drivers/gpu/drm/panthor/panthor.ko
 drivers/gpu/drm/scheduler/gpu-sched.ko
 drivers/iio/adc/mt6375-adc.ko
+drivers/iio/adc/mt6375-auxadc.ko
 drivers/input/ff-memless.ko
 drivers/input/misc/rt6010-haptic.ko
 drivers/input/touchscreen/focaltech-ft3519.ko
@@ -17,6 +18,7 @@ drivers/media/cec/core/cec.ko
 drivers/phy/mediatek/phy-mtk-mipi-dsi-drv.ko
 drivers/power/supply/mt6375-charger.ko
 drivers/power/supply/mt6375-gauge.ko
+drivers/power/supply/sc8541-charger.ko
 drivers/soc/mediatek/mtk-cmdq-helper.ko
 drivers/soc/mediatek/mtk-mmsys.ko
 drivers/soc/mediatek/mtk-mutex.ko

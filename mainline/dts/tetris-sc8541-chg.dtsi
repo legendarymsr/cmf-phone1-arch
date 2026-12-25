@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * CMF Phone 1 (Tetris): Southchip SC8541 charge pump on I2C11 at 0x6a.
+ * Vendor DTS: arch/arm64/boot/dts/mediatek/sc8541.dtsi (intr_gpio = <&pio 12 IRQ_TYPE_EDGE_FALLING>).
+ */
+#include <dt-bindings/interrupt-controller/irq.h>
+
+&i2c11 {
+	clock-frequency = <1000000>;
+	status = "okay";
+
+	sc8541: charger@6a {
+		compatible = "southchip,sc8541";
+		reg = <0x6a>;
+		interrupts-extended = <&pio 12 IRQ_TYPE_EDGE_FALLING>;
+	};
+};

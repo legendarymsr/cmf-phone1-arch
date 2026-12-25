@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/power/supply/southchip,sc8541.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Southchip SC8541 switched-capacitor charge pump
+
+maintainers:
+  - CMF Phone 1 (Tetris) port
+
+properties:
+  compatible:
+    const: southchip,sc8541
+
+  reg:
+    const: 0x6a
+
+  interrupts:
+    maxItems: 1
+
+required:
+  - compatible
+  - reg
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/irq.h>
+
+    i2c {
+        #address-cells = <1>;
+        #size-cells = <0>;
+
+        charger@6a {
+            compatible = "southchip,sc8541";
+            reg = <0x6a>;
+            interrupts-extended = <&pio 12 IRQ_TYPE_EDGE_FALLING>;
+        };
+    };

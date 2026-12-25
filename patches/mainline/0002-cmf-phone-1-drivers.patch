@@ -4341,10 +4341,10 @@ index 21ddf4502..fa452580d 100644
  	if (IS_ERR(sdev))
  		return ERR_CAST(sdev);
 diff --git a/drivers/iio/adc/Kconfig b/drivers/iio/adc/Kconfig
-index 415e519ad..e1bba087e 100644
+index 415e519ad..0bc50cb15 100644
 --- a/drivers/iio/adc/Kconfig
 +++ b/drivers/iio/adc/Kconfig
-@@ -1221,6 +1221,16 @@ config MEDIATEK_MT6360_ADC
+@@ -1221,6 +1221,26 @@ config MEDIATEK_MT6360_ADC
  	  is used in smartphones and tablets and supports a 11 channel
  	  general purpose ADC.
  
@@ -4358,18 +4358,29 @@ index 415e519ad..e1bba087e 100644
 +	  To compile this driver as a module, choose M here: the module
 +	  will be called mt6375-adc.
 +
++config MEDIATEK_MT6375_AUXADC
++	tristate "MediaTek MT6375 housekeeping AUXADC"
++	depends on MFD_MT6375
++	help
++	  Say Y or M for the housekeeping AUXADC of the MediaTek MT6375
++	  SubPMIC (BATSNS, BATON battery NTC thermistor, VREF).
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called mt6375-auxadc.
++
  config MEDIATEK_MT6370_ADC
  	tristate "MediaTek MT6370 ADC driver"
  	depends on MFD_MT6370
 diff --git a/drivers/iio/adc/Makefile b/drivers/iio/adc/Makefile
-index dcec0abb0..be56f8ed7 100644
+index dcec0abb0..be366412e 100644
 --- a/drivers/iio/adc/Makefile
 +++ b/drivers/iio/adc/Makefile
-@@ -105,6 +105,7 @@ obj-$(CONFIG_MEDIATEK_MT6323_AUXADC) += mt6323-auxadc.o
+@@ -105,6 +105,8 @@ obj-$(CONFIG_MEDIATEK_MT6323_AUXADC) += mt6323-auxadc.o
  obj-$(CONFIG_MEDIATEK_MT6359_AUXADC) += mt6359-auxadc.o
  obj-$(CONFIG_MEDIATEK_MT6360_ADC) += mt6360-adc.o
  obj-$(CONFIG_MEDIATEK_MT6370_ADC) += mt6370-adc.o
 +obj-$(CONFIG_MEDIATEK_MT6375_ADC) += mt6375-adc.o
++obj-$(CONFIG_MEDIATEK_MT6375_AUXADC) += mt6375-auxadc.o
  obj-$(CONFIG_MEDIATEK_MT6577_AUXADC) += mt6577_auxadc.o
  obj-$(CONFIG_MEN_Z188_ADC) += men_z188_adc.o
  obj-$(CONFIG_MESON_SARADC) += meson_saradc.o
@@ -4632,6 +4643,256 @@ index 000000000..93c03325c
 +module_platform_driver(mt6375_adc_driver);
 +
 +MODULE_DESCRIPTION("MediaTek MT6375 charger ADC");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/iio/adc/mt6375-auxadc.c b/drivers/iio/adc/mt6375-auxadc.c
+new file mode 100644
+index 000000000..640c1184a
+--- /dev/null
++++ b/drivers/iio/adc/mt6375-auxadc.c
+@@ -0,0 +1,244 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * MediaTek MT6375 housekeeping (HK) AUXADC (CMF Phone 1 / Tetris).
++ *
++ * Mainline-style port of the vendor drivers/iio/adc/mt6375-auxadc.c: a cell of the
++ * MT6375 core (mainline/drivers/mfd/mt6375.c) sharing its regmap (HK1 bank 0x3xx and
++ * HK2 bank 0x4xx). Provides one-shot conversions of the battery sense voltage (BATSNS),
++ * battery NTC thermistor pin (BATON), and reference voltage (VREF), scaled in mV.
++ *
++ * Left out: the vendor GM3.0 low-battery / NAG / IMP interrupt controller and the
++ * vbat0 workaround alarm.
++ */
++
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/iio/iio.h>
++#include <linux/kernel.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/platform_device.h>
++#include <linux/regmap.h>
++#include <linux/sysfs.h>
++
++#include <dt-bindings/iio/adc/mediatek,mt6375-auxadc.h>
++
++#define MT6375_REG_HK_TOP_RST_CON0	0x30F
++#define MT6375_REG_HK_TOP_WKEY		0x328
++#define MT6375_REG_AUXADC_OUT_CH3	0x408	/* BATON: 12-bit LE */
++#define MT6375_REG_AUXADC_OUT_CH11	0x40A	/* VREF: 12-bit LE */
++#define MT6375_REG_AUXADC_OUT_CH0	0x410	/* BATSNS: 15-bit LE */
++#define MT6375_REG_AUXADC_RQST0		0x438
++
++#define MT6375_HK_RESET_MASK		BIT(1)
++#define MT6375_BATSNS_EN_MASK		BIT(0)
++#define MT6375_BATON_EN_MASK		BIT(3)
++#define MT6375_VREF_EN_MASK		BIT(4)
++#define MT6375_ADC_OUT_RDY		BIT(7)
++
++#define MT6375_AUXADC_CONV_US		1000
++#define MT6375_AUXADC_POLL_US		500
++#define MT6375_AUXADC_TIMEOUT_US	11000
++
++struct mt6375_auxadc {
++	struct device *dev;
++	struct regmap *regmap;
++	/* serialize one-shot channel requests */
++	struct mutex lock;
++};
++
++struct mt6375_auxadc_chan_cfg {
++	unsigned int enable_mask;
++	unsigned int out_reg;
++	unsigned int scale_mv;
++	unsigned int realbits;
++	const char *label;
++};
++
++static const struct mt6375_auxadc_chan_cfg *mt6375_auxadc_cfg(int channel)
++{
++	static const struct mt6375_auxadc_chan_cfg batsns = {
++		.enable_mask = MT6375_BATSNS_EN_MASK,
++		.out_reg = MT6375_REG_AUXADC_OUT_CH0,
++		.scale_mv = 7360,
++		.realbits = 15,
++		.label = "batsns",
++	};
++	static const struct mt6375_auxadc_chan_cfg baton = {
++		.enable_mask = MT6375_BATON_EN_MASK,
++		.out_reg = MT6375_REG_AUXADC_OUT_CH3,
++		.scale_mv = 2760,
++		.realbits = 12,
++		.label = "baton",
++	};
++	static const struct mt6375_auxadc_chan_cfg vref = {
++		.enable_mask = MT6375_VREF_EN_MASK,
++		.out_reg = MT6375_REG_AUXADC_OUT_CH11,
++		.scale_mv = 2760,
++		.realbits = 12,
++		.label = "vref",
++	};
++
++	switch (channel) {
++	case MT6375_AUXADC_BATSNS:
++		return &batsns;
++	case MT6375_AUXADC_BATON:
++		return &baton;
++	case MT6375_AUXADC_VREF:
++		return &vref;
++	default:
++		return NULL;
++	}
++}
++
++static int mt6375_auxadc_read_channel(struct mt6375_auxadc *adc,
++				      const struct mt6375_auxadc_chan_cfg *cfg, int *val)
++{
++	unsigned int rdy;
++	__le16 raw;
++	int ret;
++
++	mutex_lock(&adc->lock);
++	ret = regmap_write(adc->regmap, MT6375_REG_AUXADC_RQST0, cfg->enable_mask);
++	if (ret)
++		goto out;
++
++	usleep_range(MT6375_AUXADC_CONV_US, MT6375_AUXADC_CONV_US + 200);
++
++	ret = regmap_read_poll_timeout(adc->regmap, cfg->out_reg + 1, rdy,
++				       rdy & MT6375_ADC_OUT_RDY, MT6375_AUXADC_POLL_US,
++				       MT6375_AUXADC_TIMEOUT_US);
++	if (ret) {
++		dev_err(adc->dev, "%s: conversion timed out\n", cfg->label);
++		goto out;
++	}
++
++	ret = regmap_raw_read(adc->regmap, cfg->out_reg, &raw, sizeof(raw));
++	if (ret)
++		goto out;
++
++	*val = le16_to_cpu(raw) & GENMASK(cfg->realbits - 1, 0);
++	ret = IIO_VAL_INT;
++out:
++	mutex_unlock(&adc->lock);
++	return ret;
++}
++
++static int mt6375_auxadc_read_raw(struct iio_dev *indio_dev, struct iio_chan_spec const *chan,
++				  int *val, int *val2, long mask)
++{
++	struct mt6375_auxadc *adc = iio_priv(indio_dev);
++	const struct mt6375_auxadc_chan_cfg *cfg = mt6375_auxadc_cfg(chan->channel);
++
++	if (!cfg)
++		return -EINVAL;
++
++	switch (mask) {
++	case IIO_CHAN_INFO_RAW:
++		return mt6375_auxadc_read_channel(adc, cfg, val);
++	case IIO_CHAN_INFO_SCALE:
++		*val = cfg->scale_mv;
++		*val2 = cfg->realbits;
++		return IIO_VAL_FRACTIONAL_LOG2;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mt6375_auxadc_read_label(struct iio_dev *indio_dev, struct iio_chan_spec const *chan,
++				    char *label)
++{
++	const struct mt6375_auxadc_chan_cfg *cfg = mt6375_auxadc_cfg(chan->channel);
++
++	if (!cfg)
++		return -EINVAL;
++	return sysfs_emit(label, "%s\n", cfg->label);
++}
++
++static const struct iio_info mt6375_auxadc_info = {
++	.read_raw = mt6375_auxadc_read_raw,
++	.read_label = mt6375_auxadc_read_label,
++};
++
++#define MT6375_AUXADC_CHAN(_idx, _name, _bits) {		\
++	.type = IIO_VOLTAGE,					\
++	.channel = _idx,					\
++	.indexed = 1,						\
++	.datasheet_name = _name,				\
++	.info_mask_separate = BIT(IIO_CHAN_INFO_RAW) |		\
++			      BIT(IIO_CHAN_INFO_SCALE),		\
++	.scan_type = {						\
++		.sign = 'u',					\
++		.realbits = _bits,				\
++		.storagebits = 16,				\
++	},							\
++}
++
++static const struct iio_chan_spec mt6375_auxadc_channels[] = {
++	MT6375_AUXADC_CHAN(MT6375_AUXADC_BATSNS, "BATSNS", 15),
++	MT6375_AUXADC_CHAN(MT6375_AUXADC_BATON, "BATON", 12),
++	MT6375_AUXADC_CHAN(MT6375_AUXADC_VREF, "VREF", 12),
++};
++
++static int mt6375_auxadc_reset(struct mt6375_auxadc *adc)
++{
++	u8 wkey[2] = { 0x63, 0x63 };
++	int ret;
++
++	ret = regmap_raw_write(adc->regmap, MT6375_REG_HK_TOP_WKEY, wkey, sizeof(wkey));
++	ret = ret ?: regmap_write(adc->regmap, MT6375_REG_HK_TOP_RST_CON0, MT6375_HK_RESET_MASK);
++	ret = ret ?: regmap_write(adc->regmap, MT6375_REG_HK_TOP_RST_CON0, 0);
++	wkey[0] = 0;
++	wkey[1] = 0;
++	return ret ?: regmap_raw_write(adc->regmap, MT6375_REG_HK_TOP_WKEY, wkey, sizeof(wkey));
++}
++
++static int mt6375_auxadc_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct iio_dev *indio_dev;
++	struct mt6375_auxadc *adc;
++	int ret;
++
++	indio_dev = devm_iio_device_alloc(dev, sizeof(*adc));
++	if (!indio_dev)
++		return -ENOMEM;
++
++	adc = iio_priv(indio_dev);
++	adc->dev = dev;
++	mutex_init(&adc->lock);
++	adc->regmap = dev_get_regmap(dev->parent, NULL);
++	if (!adc->regmap)
++		return dev_err_probe(dev, -ENODEV, "no regmap from the MT6375 core\n");
++
++	ret = mt6375_auxadc_reset(adc);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot reset the HK AUXADC\n");
++
++	indio_dev->name = dev_name(dev);
++	indio_dev->info = &mt6375_auxadc_info;
++	indio_dev->modes = INDIO_DIRECT_MODE;
++	indio_dev->channels = mt6375_auxadc_channels;
++	indio_dev->num_channels = ARRAY_SIZE(mt6375_auxadc_channels);
++
++	return devm_iio_device_register(dev, indio_dev);
++}
++
++static const struct of_device_id mt6375_auxadc_of_match[] = {
++	{ .compatible = "mediatek,mt6375-auxadc" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, mt6375_auxadc_of_match);
++
++static struct platform_driver mt6375_auxadc_driver = {
++	.driver = {
++		.name = "mt6375-auxadc",
++		.of_match_table = mt6375_auxadc_of_match,
++	},
++	.probe = mt6375_auxadc_probe,
++};
++module_platform_driver(mt6375_auxadc_driver);
++
++MODULE_DESCRIPTION("MediaTek MT6375 housekeeping AUXADC");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/input/keyboard/Kconfig b/drivers/input/keyboard/Kconfig
 index d8c64f333..4fec85210 100644
@@ -6700,10 +6961,10 @@ index 72d3944b0..843f4bad7 100644
  
 diff --git a/drivers/mfd/mt6375.c b/drivers/mfd/mt6375.c
 new file mode 100644
-index 000000000..96851f3d0
+index 000000000..efe7b1982
 --- /dev/null
 +++ b/drivers/mfd/mt6375.c
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,253 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6375 SubPMIC core (CMF Phone 1 / Tetris): charger, Type-C port controller,
@@ -6877,6 +7138,7 @@ index 000000000..96851f3d0
 +	MFD_CELL_OF("mt6375-tcpc", NULL, NULL, 0, 0, "mediatek,mt6375-tcpc"),
 +	MFD_CELL_OF("mt6375-charger", NULL, NULL, 0, 0, "mediatek,mt6375-chg"),
 +	MFD_CELL_OF("mt6375-adc", NULL, NULL, 0, 0, "mediatek,mt6375-adc"),
++	MFD_CELL_OF("mt6375-auxadc", NULL, NULL, 0, 0, "mediatek,mt6375-auxadc"),
 +	MFD_CELL_OF("mt6375-gauge", NULL, NULL, 0, 0, "mediatek,mt6375-gauge"),
 +};
 +
@@ -7485,47 +7747,49 @@ index 40546005c..5e37c9f50 100644
  		return 0;
  
  	if (mt76_is_mmio(&dev->mt76)) {
-@@ -659,25 +659,34 @@ int mt7921_mcu_fw_log_2_host(struct mt792x_dev *dev, u8 ctrl)
+@@ -659,6 +659,24 @@ int mt7921_mcu_fw_log_2_host(struct mt792x_dev *dev, u8 ctrl)
  				 &data, sizeof(data), false);
  }
  
--int mt7921_run_firmware(struct mt792x_dev *dev)
 +/* fw_name: the file with the power tables, NULL if there is none */
 +int mt7921_mcu_firmware_started(struct mt792x_dev *dev, const char *fw_name)
- {
- 	int err;
- 
--	err = mt792x_load_firmware(dev);
--	if (err)
--		return err;
--
- 	err = mt7921_mcu_get_nic_capability(&dev->phy);
- 	if (err)
- 		return err;
- 
--	err = mt7921_load_clc(dev, mt792x_ram_name(dev));
-+	err = mt7921_load_clc(dev, fw_name);
- 	if (err)
- 		return err;
- 	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
- 
- 	return mt7921_mcu_fw_log_2_host(dev, 1);
- }
-+EXPORT_SYMBOL_GPL(mt7921_mcu_firmware_started);
-+
-+int mt7921_run_firmware(struct mt792x_dev *dev)
 +{
 +	int err;
 +
-+	err = mt792x_load_firmware(dev);
++	err = mt7921_mcu_get_nic_capability(&dev->phy);
 +	if (err)
 +		return err;
 +
-+	return mt7921_mcu_firmware_started(dev, mt792x_ram_name(dev));
++	err = mt7921_load_clc(dev, fw_name);
++	if (err)
++		return err;
++	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
++
++	return mt7921_mcu_fw_log_2_host(dev, 1);
 +}
++EXPORT_SYMBOL_GPL(mt7921_mcu_firmware_started);
++
+ int mt7921_run_firmware(struct mt792x_dev *dev)
+ {
+ 	int err;
+@@ -667,16 +685,7 @@ int mt7921_run_firmware(struct mt792x_dev *dev)
+ 	if (err)
+ 		return err;
+ 
+-	err = mt7921_mcu_get_nic_capability(&dev->phy);
+-	if (err)
+-		return err;
+-
+-	err = mt7921_load_clc(dev, mt792x_ram_name(dev));
+-	if (err)
+-		return err;
+-	set_bit(MT76_STATE_MCU_RUNNING, &dev->mphy.state);
+-
+-	return mt7921_mcu_fw_log_2_host(dev, 1);
++	return mt7921_mcu_firmware_started(dev, mt792x_ram_name(dev));
+ }
  EXPORT_SYMBOL_GPL(mt7921_run_firmware);
  
- int mt7921_mcu_radio_led_ctrl(struct mt792x_dev *dev, u8 value)
 diff --git a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h b/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
 index fb8654b7c..8a7e4e4fb 100644
 --- a/drivers/net/wireless/mediatek/mt76/mt7921/mt7921.h
@@ -10676,10 +10940,10 @@ index f0fa79e01..ef0c42471 100644
  		.compatible = "mediatek,mt6893-power-controller",
  		.data = &mt6893_scpsys_data,
 diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
-index b89ef40df..e3acad838 100644
+index b89ef40df..a26bedc00 100644
 --- a/drivers/power/supply/Kconfig
 +++ b/drivers/power/supply/Kconfig
-@@ -716,6 +716,28 @@ config CHARGER_MT6360
+@@ -716,6 +716,39 @@ config CHARGER_MT6360
  	  Average Input Current Regulation, Battery Temperature Sensing,
  	  Over-Temperature Protection, DPDM Detection for BC1.2.
  
@@ -10705,28 +10969,40 @@ index b89ef40df..e3acad838 100644
 +	  To compile this driver as a module, choose M here: the module
 +	  will be called mt6375-gauge.
 +
++config CHARGER_SC8541
++	tristate "Southchip SC8541 charge pump"
++	depends on I2C
++	select REGMAP_I2C
++	help
++	  Say Y or M for the Southchip SC8541 2:1 / 4:1 switched-capacitor
++	  charge pump (telemetry and hardware-protected fast charging).
++
++	  To compile this driver as a module, choose M here: the module
++	  will be called sc8541-charger.
++
  config CHARGER_MT6370
  	tristate "MediaTek MT6370 Charger Driver"
  	depends on MFD_MT6370
 diff --git a/drivers/power/supply/Makefile b/drivers/power/supply/Makefile
-index f3c0d1006..2337199e2 100644
+index f3c0d1006..72e3bb710 100644
 --- a/drivers/power/supply/Makefile
 +++ b/drivers/power/supply/Makefile
-@@ -94,6 +94,8 @@ obj-$(CONFIG_CHARGER_MAX8998)	+= max8998_charger.o
+@@ -94,6 +94,9 @@ obj-$(CONFIG_CHARGER_MAX8998)	+= max8998_charger.o
  obj-$(CONFIG_CHARGER_MP2629)	+= mp2629_charger.o
  obj-$(CONFIG_CHARGER_MT6360)	+= mt6360_charger.o
  obj-$(CONFIG_CHARGER_MT6370)	+= mt6370-charger.o
 +obj-$(CONFIG_CHARGER_MT6375)	+= mt6375-charger.o
 +obj-$(CONFIG_BATTERY_MT6375)	+= mt6375-gauge.o
++obj-$(CONFIG_CHARGER_SC8541)	+= sc8541-charger.o
  obj-$(CONFIG_CHARGER_QCOM_SMBB)	+= qcom_smbb.o
  obj-$(CONFIG_BATTERY_PM8916_BMS_VM)	+= pm8916_bms_vm.o
  obj-$(CONFIG_CHARGER_PM8916_LBC)	+= pm8916_lbc.o
 diff --git a/drivers/power/supply/mt6375-charger.c b/drivers/power/supply/mt6375-charger.c
 new file mode 100644
-index 000000000..439c34f4a
+index 000000000..3fa2e62f2
 --- /dev/null
 +++ b/drivers/power/supply/mt6375-charger.c
-@@ -0,0 +1,691 @@
+@@ -0,0 +1,736 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6375 switching charger (CMF Phone 1 / Tetris).
@@ -10745,6 +11021,7 @@ index 000000000..439c34f4a
 +
 +#include <linux/bitfield.h>
 +#include <linux/delay.h>
++#include <linux/iio/consumer.h>
 +#include <linux/interrupt.h>
 +#include <linux/kernel.h>
 +#include <linux/linear_range.h>
@@ -10851,6 +11128,8 @@ index 000000000..439c34f4a
 +struct mt6375_chg {
 +	struct device *dev;
 +	struct regmap *regmap;
++	struct iio_channel *vbus;
++	struct iio_channel *ibus;
 +	struct regmap_field *fields[F_MAX];
 +	struct power_supply *psy;
 +	struct power_supply_desc psy_desc;
@@ -11180,6 +11459,28 @@ index 000000000..439c34f4a
 +	case POWER_SUPPLY_PROP_CHARGE_TERM_CURRENT:
 +		ret = mt6375_get_range(chg, R_IEOC, &v);
 +		break;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW: {
++		int mv;
++
++		if (!chg->vbus)
++			return -ENODATA;
++		ret = iio_read_channel_processed(chg->vbus, &mv);
++		if (ret < 0)
++			return ret;
++		val->intval = mv * 1000;
++		return 0;
++	}
++	case POWER_SUPPLY_PROP_CURRENT_NOW: {
++		int ma;
++
++		if (!chg->ibus)
++			return -ENODATA;
++		ret = iio_read_channel_processed(chg->ibus, &ma);
++		if (ret < 0)
++			return ret;
++		val->intval = ma * 1000;
++		return 0;
++	}
 +	case POWER_SUPPLY_PROP_USB_TYPE:
 +		val->intval = chg->usb_type;
 +		return 0;
@@ -11229,6 +11530,8 @@ index 000000000..439c34f4a
 +
 +static const enum power_supply_property mt6375_psy_props[] = {
 +	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
 +	POWER_SUPPLY_PROP_STATUS,
 +	POWER_SUPPLY_PROP_CHARGE_TYPE,
 +	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
@@ -11346,6 +11649,21 @@ index 000000000..439c34f4a
 +			return dev_err_probe(dev, PTR_ERR(chg->fields[i]), "regmap field %d\n", i);
 +	}
 +
++	chg->vbus = devm_iio_channel_get(dev, "vbus");
++	if (IS_ERR(chg->vbus)) {
++		ret = PTR_ERR(chg->vbus);
++		if (ret == -EPROBE_DEFER)
++			return ret;
++		chg->vbus = NULL;
++	}
++	chg->ibus = devm_iio_channel_get(dev, "ibus");
++	if (IS_ERR(chg->ibus)) {
++		ret = PTR_ERR(chg->ibus);
++		if (ret == -EPROBE_DEFER)
++			return ret;
++		chg->ibus = NULL;
++	}
++
 +	chg->psy_desc.name = "mt6375-charger";
 +	chg->psy_desc.type = POWER_SUPPLY_TYPE_USB;
 +	chg->psy_desc.properties = mt6375_psy_props;
@@ -11417,13 +11735,16 @@ index 000000000..439c34f4a
 +module_platform_driver(mt6375_chg_driver);
 +
 +MODULE_DESCRIPTION("MediaTek MT6375 charger (CMF Phone 1)");
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
++MODULE_IMPORT_NS("IIO_CONSUMER");
++#endif
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/power/supply/mt6375-gauge.c b/drivers/power/supply/mt6375-gauge.c
 new file mode 100644
-index 000000000..9e46b3811
+index 000000000..5d1429910
 --- /dev/null
 +++ b/drivers/power/supply/mt6375-gauge.c
-@@ -0,0 +1,424 @@
+@@ -0,0 +1,499 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * MediaTek MT6375 fuel gauge (CMF Phone 1 / Tetris).
@@ -11494,6 +11815,7 @@ index 000000000..9e46b3811
 +	struct device *dev;
 +	struct regmap *regmap;
 +	struct iio_channel *vbat;
++	struct iio_channel *baton;
 +	struct power_supply *psy;
 +	struct power_supply_battery_info *info;
 +	struct delayed_work work;
@@ -11568,6 +11890,68 @@ index 000000000..9e46b3811
 +		return ret;
 +	*uv = mv * 1000;
 +	return 0;
++}
++
++
++/*
++ * Battery NTC thermistor conversion from vendor mtk_battery_table.h (BAT_NTC_10 = 1)
++ * and mt6878_battery_prop.dtsi: 10 kOhm NTC at 25 C with 24 kOhm pull-up to 1840 mV.
++ */
++#define MT6375_RBAT_PULL_UP_R		24000
++#define MT6375_RBAT_PULL_UP_MV		1840
++
++static const struct {
++	int temp_c;
++	int res_ohm;
++} mt6375_ntc_table[] = {
++	{ -40, 195652 }, { -35, 148171 }, { -30, 113347 }, { -25,  87559 },
++	{ -20,  68237 }, { -15,  53650 }, { -10,  42506 }, {  -5,  33892 },
++	{   0,  27219 }, {   5,  22021 }, {  10,  17926 }, {  15,  14674 },
++	{  20,  12081 }, {  25,  10000 }, {  30,   8315 }, {  35,   6948 },
++	{  40,   5834 }, {  45,   4917 }, {  50,   4161 }, {  55,   3535 },
++	{  60,   3014 }, {  65,   2586 }, {  70,   2227 }, {  75,   1924 },
++};
++
++static int mt6375_gauge_temp(struct mt6375_gauge *g, int *temp_decideg)
++{
++	int mv, delta_mv, res, i, ret;
++
++	if (!g->baton)
++		return -ENODATA;
++
++	ret = iio_read_channel_processed(g->baton, &mv);
++	if (ret < 0)
++		return ret;
++	if (mv < 0)
++		mv = 0;
++
++	delta_mv = MT6375_RBAT_PULL_UP_MV - mv;
++	if (delta_mv <= 0)
++		delta_mv = 1;
++	res = (int)div_s64((s64)MT6375_RBAT_PULL_UP_R * mv, delta_mv);
++
++	if (res >= mt6375_ntc_table[0].res_ohm) {
++		*temp_decideg = mt6375_ntc_table[0].temp_c * 10;
++		return 0;
++	}
++	if (res <= mt6375_ntc_table[ARRAY_SIZE(mt6375_ntc_table) - 1].res_ohm) {
++		*temp_decideg = mt6375_ntc_table[ARRAY_SIZE(mt6375_ntc_table) - 1].temp_c * 10;
++		return 0;
++	}
++
++	for (i = 1; i < ARRAY_SIZE(mt6375_ntc_table); i++) {
++		if (res >= mt6375_ntc_table[i].res_ohm) {
++			int r1 = mt6375_ntc_table[i - 1].res_ohm;
++			int r2 = mt6375_ntc_table[i].res_ohm;
++			int t1 = mt6375_ntc_table[i - 1].temp_c * 10;
++			int t2 = mt6375_ntc_table[i].temp_c * 10;
++
++			*temp_decideg = t1 + (r1 - res) * (t2 - t1) / (r1 - r2);
++			return 0;
++		}
++	}
++
++	return -ERANGE;
 +}
 +
 +static int mt6375_gauge_ocv_charge(struct mt6375_gauge *g, int vbat_uv, int ua, s64 *uah)
@@ -11684,6 +12068,7 @@ index 000000000..9e46b3811
 +	POWER_SUPPLY_PROP_TECHNOLOGY,
 +	POWER_SUPPLY_PROP_VOLTAGE_NOW,
 +	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_TEMP,
 +	POWER_SUPPLY_PROP_CAPACITY,
 +	POWER_SUPPLY_PROP_CHARGE_NOW,
 +	POWER_SUPPLY_PROP_CHARGE_FULL,
@@ -11726,6 +12111,9 @@ index 000000000..9e46b3811
 +		break;
 +	case POWER_SUPPLY_PROP_CURRENT_NOW:
 +		ret = mt6375_gauge_current(g, &val->intval);
++		break;
++	case POWER_SUPPLY_PROP_TEMP:
++		ret = mt6375_gauge_temp(g, &val->intval);
 +		break;
 +	case POWER_SUPPLY_PROP_CAPACITY:
 +		mutex_lock(&g->lock);
@@ -11791,6 +12179,14 @@ index 000000000..9e46b3811
 +	if (IS_ERR(g->vbat))
 +		return dev_err_probe(dev, PTR_ERR(g->vbat), "no vbat channel\n");
 +
++	g->baton = devm_iio_channel_get(dev, "baton");
++	if (IS_ERR(g->baton)) {
++		ret = PTR_ERR(g->baton);
++		if (ret == -EPROBE_DEFER)
++			return ret;
++		g->baton = NULL;
++	}
++
 +	cfg.drv_data = g;
 +	cfg.fwnode = dev_fwnode(dev);
 +	g->psy = devm_power_supply_register(dev, &mt6375_gauge_desc, &cfg);
@@ -11847,6 +12243,524 @@ index 000000000..9e46b3811
 +#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 13, 0)
 +MODULE_IMPORT_NS("IIO_CONSUMER");
 +#endif
++MODULE_LICENSE("GPL");
+diff --git a/drivers/power/supply/sc8541-charger.c b/drivers/power/supply/sc8541-charger.c
+new file mode 100644
+index 000000000..280ced6dd
+--- /dev/null
++++ b/drivers/power/supply/sc8541-charger.c
+@@ -0,0 +1,512 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Southchip SC8541 2:1 / 4:1 switched-capacitor charge pump (CMF Phone 1 / Tetris).
++ *
++ * Mainline-style port of the vendor drivers/power/supply/sc8541_charger.c.
++ * Sits on I2C11 at 0x6a with interrupt on GPIO 12. Exposes live ADC telemetry
++ * (VBUS, IBUS, die temperature) and hardware protection thresholds through the
++ * power_supply class.
++ *
++ * Safety: the charge pump stays disabled (CHG_EN = 0) at probe, thermal shutdown
++ * (TSHUT) is kept enabled, and conservative hardware OVP/OCP defaults are applied
++ * (VBAT OVP 4.60 V, VBUS OVP 8.90 V, IBUS OCP 3.00 A, IBAT OCP 6.00 A, TDIE alarm
++ * 80 C). Enabling switching via POWER_SUPPLY_PROP_ONLINE is rejected if VBUS is out
++ * of range or die temperature is >= 80 C.
++ */
++
++#include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/i2c.h>
++#include <linux/interrupt.h>
++#include <linux/kernel.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/power_supply.h>
++#include <linux/regmap.h>
++#include <linux/version.h>
++
++#define SC8541_DEVICE_ID		0x41
++#define SC8541_REG_INT_FLAG0		0x18
++#define SC8541_NUM_INT_FLAGS		5
++#define SC8541_REG_ADC_BASE		0x25
++#define SC8541_REG_MAX			0x42
++
++#define SC8541_VBAT_OVP_MIN_MV		3840
++#define SC8541_VBAT_OVP_MAX_MV		5110
++#define SC8541_VBAT_OVP_STEP_MV		10
++
++#define SC8541_IBAT_OCP_MIN_MA		0
++#define SC8541_IBAT_OCP_MAX_MA		12700
++#define SC8541_IBAT_OCP_STEP_MA		100
++
++#define SC8541_VBUS_OVP_MIN_MV		7000
++#define SC8541_VBUS_OVP_MAX_MV		13350
++#define SC8541_VBUS_OVP_STEP_MV		50
++
++#define SC8541_IBUS_OCP_MIN_MA		1000
++#define SC8541_IBUS_OCP_MAX_MA		8000
++#define SC8541_IBUS_OCP_STEP_MA		250
++
++/* Conservative safety defaults (tighter than vendor DTS where applicable) */
++#define SC8541_SAFE_VBAT_OVP_MV		4600
++#define SC8541_SAFE_IBAT_OCP_MA		6000
++#define SC8541_SAFE_VBUS_OVP_MV		8900
++#define SC8541_SAFE_IBUS_OCP_MA		3000
++#define SC8541_SAFE_TDIE_MAX_DECIDEG	800	/* 80.0 C */
++
++enum sc8541_adc_ch {
++	SC8541_ADC_IBUS = 0,
++	SC8541_ADC_VBUS,
++	SC8541_ADC_VAC1,
++	SC8541_ADC_VAC2,
++	SC8541_ADC_VOUT,
++	SC8541_ADC_VBAT,
++	SC8541_ADC_IBAT,
++	SC8541_ADC_TSBUS,
++	SC8541_ADC_TSBAT,
++	SC8541_ADC_TDIE,
++	SC8541_ADC_MAX,
++};
++
++static const int sc8541_adc_mul[SC8541_ADC_MAX] = {
++	[SC8541_ADC_IBUS]	= 25,
++	[SC8541_ADC_VBUS]	= 375,
++	[SC8541_ADC_VAC1]	= 5,
++	[SC8541_ADC_VAC2]	= 5,
++	[SC8541_ADC_VOUT]	= 125,
++	[SC8541_ADC_VBAT]	= 125,
++	[SC8541_ADC_IBAT]	= 3125,
++	[SC8541_ADC_TSBUS]	= 9766,
++	[SC8541_ADC_TSBAT]	= 9766,
++	[SC8541_ADC_TDIE]	= 5,
++};
++
++static const int sc8541_adc_div[SC8541_ADC_MAX] = {
++	[SC8541_ADC_IBUS]	= 10,
++	[SC8541_ADC_VBUS]	= 100,
++	[SC8541_ADC_VAC1]	= 1,
++	[SC8541_ADC_VAC2]	= 1,
++	[SC8541_ADC_VOUT]	= 100,
++	[SC8541_ADC_VBAT]	= 100,
++	[SC8541_ADC_IBAT]	= 1000,
++	[SC8541_ADC_TSBUS]	= 100000,
++	[SC8541_ADC_TSBAT]	= 100000,
++	[SC8541_ADC_TDIE]	= 10,
++};
++
++enum sc8541_field {
++	F_VBAT_OVP_DIS, F_VBAT_OVP,
++	F_VBAT_OVP_ALM_DIS, F_VBAT_OVP_ALM,
++	F_IBAT_OCP_DIS, F_IBAT_OCP,
++	F_IBAT_OCP_ALM_DIS, F_IBAT_OCP_ALM,
++	F_IBUS_UCP_DIS, F_VBUS_IN_RANGE_DIS,
++	F_VBUS_PD_EN, F_VBUS_OVP,
++	F_VBUS_OVP_ALM_DIS, F_VBUS_OVP_ALM,
++	F_IBUS_OCP_DIS, F_IBUS_OCP,
++	F_TSHUT_DIS, F_TSBUS_FLT_DIS, F_TSBAT_FLT_DIS,
++	F_TDIE_ALM,
++	F_VAC1_OVP, F_VAC2_OVP, F_VAC1_PD_EN, F_VAC2_PD_EN,
++	F_REG_RST, F_OTG_EN, F_CHG_EN, F_MODE,
++	F_FSW_SET, F_WD_TIMEOUT, F_WD_TIMEOUT_DIS,
++	F_SET_IBAT_SNS_RES, F_SS_TIMEOUT, F_IBUS_UCP_FALL_DG,
++	F_VOUT_OVP_DIS, F_VOUT_OVP,
++	F_CP_SWITCHING_STAT, F_VBUS_ERRORHI_STAT, F_VBUS_ERRORLO_STAT,
++	F_DEVICE_ID,
++	F_ADC_EN, F_ADC_RATE,
++	F_PMID2OUT_UVP, F_PMID2OUT_OVP,
++	F_MAX,
++};
++
++static const struct reg_field sc8541_fields[F_MAX] = {
++	[F_VBAT_OVP_DIS]	= REG_FIELD(0x00, 7, 7),
++	[F_VBAT_OVP]		= REG_FIELD(0x00, 0, 6),
++	[F_VBAT_OVP_ALM_DIS]	= REG_FIELD(0x01, 7, 7),
++	[F_VBAT_OVP_ALM]	= REG_FIELD(0x01, 0, 6),
++	[F_IBAT_OCP_DIS]	= REG_FIELD(0x02, 7, 7),
++	[F_IBAT_OCP]		= REG_FIELD(0x02, 0, 6),
++	[F_IBAT_OCP_ALM_DIS]	= REG_FIELD(0x03, 7, 7),
++	[F_IBAT_OCP_ALM]	= REG_FIELD(0x03, 0, 6),
++	[F_IBUS_UCP_DIS]	= REG_FIELD(0x05, 7, 7),
++	[F_VBUS_IN_RANGE_DIS]	= REG_FIELD(0x05, 2, 2),
++	[F_VBUS_PD_EN]		= REG_FIELD(0x06, 7, 7),
++	[F_VBUS_OVP]		= REG_FIELD(0x06, 0, 6),
++	[F_VBUS_OVP_ALM_DIS]	= REG_FIELD(0x07, 7, 7),
++	[F_VBUS_OVP_ALM]	= REG_FIELD(0x07, 0, 6),
++	[F_IBUS_OCP_DIS]	= REG_FIELD(0x08, 7, 7),
++	[F_IBUS_OCP]		= REG_FIELD(0x08, 0, 4),
++	[F_TSHUT_DIS]		= REG_FIELD(0x0A, 7, 7),
++	[F_TSBUS_FLT_DIS]	= REG_FIELD(0x0A, 3, 3),
++	[F_TSBAT_FLT_DIS]	= REG_FIELD(0x0A, 2, 2),
++	[F_TDIE_ALM]		= REG_FIELD(0x0B, 0, 7),
++	[F_VAC1_OVP]		= REG_FIELD(0x0E, 5, 7),
++	[F_VAC2_OVP]		= REG_FIELD(0x0E, 2, 4),
++	[F_VAC1_PD_EN]		= REG_FIELD(0x0E, 1, 1),
++	[F_VAC2_PD_EN]		= REG_FIELD(0x0E, 0, 0),
++	[F_REG_RST]		= REG_FIELD(0x0F, 7, 7),
++	[F_OTG_EN]		= REG_FIELD(0x0F, 5, 5),
++	[F_CHG_EN]		= REG_FIELD(0x0F, 4, 4),
++	[F_MODE]		= REG_FIELD(0x0F, 3, 3),
++	[F_FSW_SET]		= REG_FIELD(0x10, 5, 7),
++	[F_WD_TIMEOUT]		= REG_FIELD(0x10, 3, 4),
++	[F_WD_TIMEOUT_DIS]	= REG_FIELD(0x10, 2, 2),
++	[F_SET_IBAT_SNS_RES]	= REG_FIELD(0x11, 7, 7),
++	[F_SS_TIMEOUT]		= REG_FIELD(0x11, 4, 6),
++	[F_IBUS_UCP_FALL_DG]	= REG_FIELD(0x11, 2, 3),
++	[F_VOUT_OVP_DIS]	= REG_FIELD(0x12, 7, 7),
++	[F_VOUT_OVP]		= REG_FIELD(0x12, 5, 6),
++	[F_CP_SWITCHING_STAT]	= REG_FIELD(0x17, 6, 6),
++	[F_VBUS_ERRORHI_STAT]	= REG_FIELD(0x17, 4, 4),
++	[F_VBUS_ERRORLO_STAT]	= REG_FIELD(0x17, 3, 3),
++	[F_DEVICE_ID]		= REG_FIELD(0x22, 0, 7),
++	[F_ADC_EN]		= REG_FIELD(0x23, 7, 7),
++	[F_ADC_RATE]		= REG_FIELD(0x23, 6, 6),
++	[F_PMID2OUT_UVP]	= REG_FIELD(0x42, 5, 7),
++	[F_PMID2OUT_OVP]	= REG_FIELD(0x42, 2, 4),
++};
++
++static const struct regmap_config sc8541_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = SC8541_REG_MAX,
++};
++
++struct sc8541 {
++	struct device *dev;
++	struct regmap *regmap;
++	struct regmap_field *fields[F_MAX];
++	struct power_supply *psy;
++	struct mutex lock;
++};
++
++static int sc8541_read_adc(struct sc8541 *sc, enum sc8541_adc_ch ch, int *val)
++{
++	__be16 raw;
++	int ret;
++
++	if (ch >= SC8541_ADC_MAX)
++		return -EINVAL;
++
++	ret = regmap_raw_read(sc->regmap, SC8541_REG_ADC_BASE + (ch * 2), &raw, sizeof(raw));
++	if (ret)
++		return ret;
++
++	*val = (int)be16_to_cpu(raw) * sc8541_adc_mul[ch] / sc8541_adc_div[ch];
++	return 0;
++}
++
++static int sc8541_read_die_temp_decideg(struct sc8541 *sc, int *decideg)
++{
++	__be16 raw;
++	int ret;
++
++	ret = regmap_raw_read(sc->regmap, SC8541_REG_ADC_BASE + (SC8541_ADC_TDIE * 2),
++			      &raw, sizeof(raw));
++	if (ret)
++		return ret;
++
++	/* 0.5 C per LSB -> 5 tenths of a degree C per LSB */
++	*decideg = (int)be16_to_cpu(raw) * 5;
++	return 0;
++}
++
++static int sc8541_set_enable(struct sc8541 *sc, bool enable)
++{
++	unsigned int err_hi, err_lo;
++	int tdie, ret;
++
++	mutex_lock(&sc->lock);
++	if (!enable) {
++		ret = regmap_field_write(sc->fields[F_CHG_EN], 0);
++		mutex_unlock(&sc->lock);
++		return ret;
++	}
++
++	ret = regmap_field_read(sc->fields[F_VBUS_ERRORHI_STAT], &err_hi);
++	if (!ret)
++		ret = regmap_field_read(sc->fields[F_VBUS_ERRORLO_STAT], &err_lo);
++	if (!ret)
++		ret = sc8541_read_die_temp_decideg(sc, &tdie);
++	if (ret) {
++		mutex_unlock(&sc->lock);
++		return ret;
++	}
++
++	if (err_hi || err_lo) {
++		dev_warn(sc->dev, "refusing to enable CP: VBUS out of range (hi=%u lo=%u)\n",
++			 err_hi, err_lo);
++		mutex_unlock(&sc->lock);
++		return -EINVAL;
++	}
++	if (tdie >= SC8541_SAFE_TDIE_MAX_DECIDEG) {
++		dev_warn(sc->dev, "refusing to enable CP: die temperature %d.%d C\n",
++			 tdie / 10, abs(tdie % 10));
++		mutex_unlock(&sc->lock);
++		return -EOVERFLOW;
++	}
++
++	ret = regmap_field_write(sc->fields[F_CHG_EN], 1);
++	mutex_unlock(&sc->lock);
++	return ret;
++}
++
++static int sc8541_get_property(struct power_supply *psy, enum power_supply_property psp,
++			       union power_supply_propval *val)
++{
++	struct sc8541 *sc = power_supply_get_drvdata(psy);
++	unsigned int regval;
++	int v, ret;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_ONLINE:
++		ret = regmap_field_read(sc->fields[F_CP_SWITCHING_STAT], &regval);
++		if (ret)
++			return ret;
++		val->intval = regval ? 1 : 0;
++		return 0;
++	case POWER_SUPPLY_PROP_STATUS:
++		ret = regmap_field_read(sc->fields[F_CP_SWITCHING_STAT], &regval);
++		if (ret)
++			return ret;
++		val->intval = regval ? POWER_SUPPLY_STATUS_CHARGING :
++				       POWER_SUPPLY_STATUS_NOT_CHARGING;
++		return 0;
++	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
++		ret = sc8541_read_adc(sc, SC8541_ADC_VBUS, &v);
++		if (ret)
++			return ret;
++		val->intval = v * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CURRENT_NOW:
++		ret = sc8541_read_adc(sc, SC8541_ADC_IBUS, &v);
++		if (ret)
++			return ret;
++		val->intval = v * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_TEMP:
++		return sc8541_read_die_temp_decideg(sc, &val->intval);
++	case POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT:
++		ret = regmap_field_read(sc->fields[F_VBUS_OVP], &regval);
++		if (ret)
++			return ret;
++		val->intval = (SC8541_VBUS_OVP_MIN_MV + regval * SC8541_VBUS_OVP_STEP_MV) * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
++		ret = regmap_field_read(sc->fields[F_IBUS_OCP], &regval);
++		if (ret)
++			return ret;
++		val->intval = (SC8541_IBUS_OCP_MIN_MA + regval * SC8541_IBUS_OCP_STEP_MA) * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX:
++		ret = regmap_field_read(sc->fields[F_VBAT_OVP], &regval);
++		if (ret)
++			return ret;
++		val->intval = (SC8541_VBAT_OVP_MIN_MV + regval * SC8541_VBAT_OVP_STEP_MV) * 1000;
++		return 0;
++	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
++		ret = regmap_field_read(sc->fields[F_IBAT_OCP], &regval);
++		if (ret)
++			return ret;
++		val->intval = (SC8541_IBAT_OCP_MIN_MA + regval * SC8541_IBAT_OCP_STEP_MA) * 1000;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int sc8541_set_property(struct power_supply *psy, enum power_supply_property psp,
++			       const union power_supply_propval *val)
++{
++	struct sc8541 *sc = power_supply_get_drvdata(psy);
++
++	if (psp == POWER_SUPPLY_PROP_ONLINE)
++		return sc8541_set_enable(sc, val->intval != 0);
++	return -EINVAL;
++}
++
++static int sc8541_property_is_writeable(struct power_supply *psy, enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_ONLINE;
++}
++
++static const enum power_supply_property sc8541_props[] = {
++	POWER_SUPPLY_PROP_ONLINE,
++	POWER_SUPPLY_PROP_STATUS,
++	POWER_SUPPLY_PROP_VOLTAGE_NOW,
++	POWER_SUPPLY_PROP_CURRENT_NOW,
++	POWER_SUPPLY_PROP_TEMP,
++	POWER_SUPPLY_PROP_INPUT_VOLTAGE_LIMIT,
++	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
++	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
++};
++
++static const struct power_supply_desc sc8541_psy_desc = {
++	.name = "sc8541-cp",
++	.type = POWER_SUPPLY_TYPE_MAINS,
++	.properties = sc8541_props,
++	.num_properties = ARRAY_SIZE(sc8541_props),
++	.get_property = sc8541_get_property,
++	.set_property = sc8541_set_property,
++	.property_is_writeable = sc8541_property_is_writeable,
++};
++
++static irqreturn_t sc8541_irq_handler(int irq, void *data)
++{
++	struct sc8541 *sc = data;
++	u8 flags[SC8541_NUM_INT_FLAGS];
++	int ret;
++
++	ret = regmap_bulk_read(sc->regmap, SC8541_REG_INT_FLAG0, flags, sizeof(flags));
++	if (ret) {
++		dev_err(sc->dev, "failed to read interrupt flags: %d\n", ret);
++		return IRQ_HANDLED;
++	}
++
++	dev_dbg(sc->dev, "irq flags: %*ph\n", (int)sizeof(flags), flags);
++	if (sc->psy)
++		power_supply_changed(sc->psy);
++	return IRQ_HANDLED;
++}
++
++static int sc8541_init_device(struct sc8541 *sc)
++{
++	unsigned int vbat_ovp = (SC8541_SAFE_VBAT_OVP_MV - SC8541_VBAT_OVP_MIN_MV) /
++				SC8541_VBAT_OVP_STEP_MV;
++	unsigned int ibat_ocp = (SC8541_SAFE_IBAT_OCP_MA - SC8541_IBAT_OCP_MIN_MA) /
++				SC8541_IBAT_OCP_STEP_MA;
++	unsigned int vbus_ovp = (SC8541_SAFE_VBUS_OVP_MV - SC8541_VBUS_OVP_MIN_MV) /
++				SC8541_VBUS_OVP_STEP_MV;
++	unsigned int ibus_ocp = (SC8541_SAFE_IBUS_OCP_MA - SC8541_IBUS_OCP_MIN_MA) /
++				SC8541_IBUS_OCP_STEP_MA;
++	int ret;
++
++	ret = regmap_field_write(sc->fields[F_REG_RST], 1);
++	if (ret)
++		return ret;
++	usleep_range(10000, 12000);
++
++	/* Keep charge pump disabled at boot; enforce hardware OVP/OCP/TSHUT protections */
++	ret = regmap_field_write(sc->fields[F_CHG_EN], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_OTG_EN], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_VBAT_OVP_DIS], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_VBAT_OVP], vbat_ovp);
++	ret = ret ?: regmap_field_write(sc->fields[F_VBAT_OVP_ALM_DIS], 1);
++	ret = ret ?: regmap_field_write(sc->fields[F_IBAT_OCP_DIS], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_IBAT_OCP], ibat_ocp);
++	ret = ret ?: regmap_field_write(sc->fields[F_IBAT_OCP_ALM_DIS], 1);
++	ret = ret ?: regmap_field_write(sc->fields[F_IBUS_UCP_DIS], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_VBUS_IN_RANGE_DIS], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_VBUS_PD_EN], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_VBUS_OVP], vbus_ovp);
++	ret = ret ?: regmap_field_write(sc->fields[F_VBUS_OVP_ALM_DIS], 1);
++	ret = ret ?: regmap_field_write(sc->fields[F_IBUS_OCP_DIS], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_IBUS_OCP], ibus_ocp);
++	ret = ret ?: regmap_field_write(sc->fields[F_TSHUT_DIS], 0);	/* thermal shutdown on */
++	ret = ret ?: regmap_field_write(sc->fields[F_TSBUS_FLT_DIS], 1);
++	ret = ret ?: regmap_field_write(sc->fields[F_TSBAT_FLT_DIS], 1);
++	ret = ret ?: regmap_field_write(sc->fields[F_TDIE_ALM], 110);	/* 25 + 110 * 0.5 = 80 C */
++	ret = ret ?: regmap_field_write(sc->fields[F_VAC1_OVP], 2);	/* 12 V */
++	ret = ret ?: regmap_field_write(sc->fields[F_VAC2_OVP], 2);	/* 12 V */
++	ret = ret ?: regmap_field_write(sc->fields[F_VAC1_PD_EN], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_VAC2_PD_EN], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_FSW_SET], 4);	/* 600 kHz */
++	ret = ret ?: regmap_field_write(sc->fields[F_WD_TIMEOUT], 2);	/* 5 s */
++	ret = ret ?: regmap_field_write(sc->fields[F_WD_TIMEOUT_DIS], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_SET_IBAT_SNS_RES], 0); /* 2 mOhm */
++	ret = ret ?: regmap_field_write(sc->fields[F_SS_TIMEOUT], 7);	/* 10 s */
++	ret = ret ?: regmap_field_write(sc->fields[F_IBUS_UCP_FALL_DG], 1);
++	ret = ret ?: regmap_field_write(sc->fields[F_VOUT_OVP_DIS], 0);
++	ret = ret ?: regmap_field_write(sc->fields[F_VOUT_OVP], 3);	/* 5.0 V */
++	ret = ret ?: regmap_field_write(sc->fields[F_PMID2OUT_UVP], 7);
++	ret = ret ?: regmap_field_write(sc->fields[F_PMID2OUT_OVP], 7);
++	ret = ret ?: regmap_field_write(sc->fields[F_ADC_EN], 1);
++	return ret;
++}
++
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 3, 0)
++static int sc8541_probe(struct i2c_client *client)
++#else
++static int sc8541_probe(struct i2c_client *client, const struct i2c_device_id *id)
++#endif
++{
++	struct device *dev = &client->dev;
++	struct power_supply_config psy_cfg = {};
++	struct sc8541 *sc;
++	unsigned int dev_id;
++	int i, ret;
++
++	sc = devm_kzalloc(dev, sizeof(*sc), GFP_KERNEL);
++	if (!sc)
++		return -ENOMEM;
++
++	sc->dev = dev;
++	mutex_init(&sc->lock);
++	i2c_set_clientdata(client, sc);
++
++	sc->regmap = devm_regmap_init_i2c(client, &sc8541_regmap_config);
++	if (IS_ERR(sc->regmap))
++		return dev_err_probe(dev, PTR_ERR(sc->regmap), "cannot init regmap\n");
++
++	for (i = 0; i < F_MAX; i++) {
++		sc->fields[i] = devm_regmap_field_alloc(dev, sc->regmap, sc8541_fields[i]);
++		if (IS_ERR(sc->fields[i]))
++			return dev_err_probe(dev, PTR_ERR(sc->fields[i]), "regmap field %d\n", i);
++	}
++
++	ret = regmap_field_read(sc->fields[F_DEVICE_ID], &dev_id);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot read SC8541 device ID\n");
++	if (dev_id != SC8541_DEVICE_ID)
++		return dev_err_probe(dev, -ENODEV, "unexpected device ID 0x%02x\n", dev_id);
++
++	ret = sc8541_init_device(sc);
++	if (ret)
++		return dev_err_probe(dev, ret, "cannot initialize SC8541\n");
++
++	psy_cfg.drv_data = sc;
++	psy_cfg.fwnode = dev_fwnode(dev);
++	sc->psy = devm_power_supply_register(dev, &sc8541_psy_desc, &psy_cfg);
++	if (IS_ERR(sc->psy))
++		return dev_err_probe(dev, PTR_ERR(sc->psy), "cannot register power supply\n");
++
++	if (client->irq > 0) {
++		ret = devm_request_threaded_irq(dev, client->irq, NULL, sc8541_irq_handler,
++						IRQF_ONESHOT, "sc8541", sc);
++		if (ret)
++			return dev_err_probe(dev, ret, "cannot request IRQ\n");
++	}
++
++	dev_info(dev, "SC8541 charge pump (ID 0x%02x), disabled at boot (OVP %u/%u mV, OCP %u/%u mA)\n",
++		 dev_id, SC8541_SAFE_VBUS_OVP_MV, SC8541_SAFE_VBAT_OVP_MV,
++		 SC8541_SAFE_IBUS_OCP_MA, SC8541_SAFE_IBAT_OCP_MA);
++	return 0;
++}
++
++static void sc8541_shutdown(struct i2c_client *client)
++{
++	struct sc8541 *sc = i2c_get_clientdata(client);
++
++	if (sc && sc->fields[F_CHG_EN])
++		regmap_field_write(sc->fields[F_CHG_EN], 0);
++}
++
++static const struct of_device_id sc8541_of_match[] = {
++	{ .compatible = "southchip,sc8541" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, sc8541_of_match);
++
++static struct i2c_driver sc8541_driver = {
++	.driver = {
++		.name = "sc8541-charger",
++		.of_match_table = sc8541_of_match,
++	},
++	.probe = sc8541_probe,
++	.shutdown = sc8541_shutdown,
++};
++module_i2c_driver(sc8541_driver);
++
++MODULE_DESCRIPTION("Southchip SC8541 switched-capacitor charge pump");
 +MODULE_LICENSE("GPL");
 diff --git a/drivers/regulator/Kconfig b/drivers/regulator/Kconfig
 index 89789ac7a..68481777b 100644
@@ -11990,22 +12904,22 @@ index aa6a8eb7a..9a42ee808 100644
 -	int vcal, vsel, range, ret;
 +	unsigned int vcal, vosel, range_mask;
 +	int range, ret;
-+
-+	ret = mt6363_vemc_get_range_mask(rdev, &range_mask);
-+	if (ret)
-+		return ret;
  
 -	ret = regmap_read(rdev->regmap, rdesc->vsel_reg, &vosel);
-+	ret = regmap_read(rdev->regmap, rdesc->vsel_range_reg, &vosel);
++	ret = mt6363_vemc_get_range_mask(rdev, &range_mask);
  	if (ret)
  		return ret;
  
 -	ret = regmap_read(rdev->regmap, rdesc->vsel_range_reg, &calsel);
-+	ret = regmap_read(rdev->regmap, rdesc->vsel_reg, &vcal);
++	ret = regmap_read(rdev->regmap, rdesc->vsel_range_reg, &vosel);
  	if (ret)
  		return ret;
  
 -	calsel &= rdesc->vsel_range_mask;
++	ret = regmap_read(rdev->regmap, rdesc->vsel_reg, &vcal);
++	if (ret)
++		return ret;
++
 +	vosel = (vosel & range_mask) >> (ffs(range_mask) - 1);
 +	vcal = (vcal & rdesc->vsel_mask) >> (ffs(rdesc->vsel_mask) - 1);
 +

@@ -171,6 +171,7 @@ static const struct mfd_cell mt6375_devices[] = {
 	MFD_CELL_OF("mt6375-tcpc", NULL, NULL, 0, 0, "mediatek,mt6375-tcpc"),
 	MFD_CELL_OF("mt6375-charger", NULL, NULL, 0, 0, "mediatek,mt6375-chg"),
 	MFD_CELL_OF("mt6375-adc", NULL, NULL, 0, 0, "mediatek,mt6375-adc"),
+	MFD_CELL_OF("mt6375-auxadc", NULL, NULL, 0, 0, "mediatek,mt6375-auxadc"),
 	MFD_CELL_OF("mt6375-gauge", NULL, NULL, 0, 0, "mediatek,mt6375-gauge"),
 };
 
