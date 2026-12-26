@@ -14,6 +14,20 @@
 #                                    kernel's saved images when possible and this boot continues.
 # Only boot_b and vendor_boot_b are ever written. Slot a (Nothing OS) is never touched.
 # Always returns 0 so the initramfs carries on with the normal boot.
+#
+# Exherbo Linux (7.3): the Exherbo rootfs is a directory on userdata,
+# /var/lib/tetris-exherbo/rootfs (installed by fork/exherbo/install.sh).
+#   on 7.3, Exherbo chosen -> check the rootfs, write "exherbo" to /tmp/tetris-root and
+#                            return; boot_arch() then bind-mounts the rootfs and
+#                            switch_roots into it (no reboot). Missing rootfs: boot Arch 7.3.
+#   on 6.1, Exherbo chosen -> check the rootfs and the saved 7.3 images, write the one-shot
+#                            marker /var/lib/tetris-kernel/next-os = exherbo, flash 7.3 to
+#                            boot_b + vendor_boot_b, clear NONRST_REG / NONRST_REG2, reboot.
+#   on 7.3, marker set     -> if the menu timed out (or had no display) boot Exherbo as
+#                            above; if Power was pressed on Arch Linux 7.3, boot Arch.
+#                            The marker is removed either way (one shot).
+# The marker is the only thing written on userdata, and only when Exherbo is chosen on 6.1
+# or a marker is consumed on 7.3.
 
 PATH=$PATH:/bin:/sbin:/usr/bin:/usr/sbin
 BIN=/bin
@@ -54,14 +68,103 @@ if killall tetris-splash 2>/dev/null; then
 fi
 
 CHOICE=$CUR
+REASON=timeout
 if [ -x $BIN/tetris-bootmenu ]; then
-    CHOICE=$($BIN/tetris-bootmenu --current "$CUR" --timeout 4 2>/dev/null | tail -n 1)
+    CHOICE=$($BIN/tetris-bootmenu --current "$CUR" --timeout 4 2>/tmp/tetris-bootmenu.err | tail -n 1)
+    # "reason key" (Power pressed), "reason timeout", "reason nodisplay", "reason limit"
+    REASON=$(sed -n 's/^tetris-bootmenu: reason //p' /tmp/tetris-bootmenu.err 2>/dev/null | tail -n 1)
 fi
 case "$CHOICE" in
-    7.3|6.1|fastboot) ;;
+    7.3|6.1|fastboot|exherbo) ;;
     *) CHOICE=$CUR ;;
 esac
 log "running $CUR, chosen $CHOICE"
+
+EXROOT=/var/lib/tetris-exherbo/rootfs
+MARKER=$STATE/next-os
+MOUNTED=0
+UD=""
+
+mount_userdata() { # mount_userdata [rw]: sets MOUNTED (1 direct, 2 via read-only loop)
+    mkdir -p "$MNT"
+    MOUNTED=0
+    if [ "${1:-ro}" = rw ]; then
+        mount -t ext4 -o rw "$UD" "$MNT" 2>/dev/null && MOUNTED=1
+        return
+    fi
+    mount -t ext4 -o ro,noload "$UD" "$MNT" 2>/dev/null && MOUNTED=1
+    if [ $MOUNTED = 0 ]; then
+        # a read-only block device cannot replay the journal; read it through a read-only loop
+        # device instead (still never writes userdata)
+        LOOP=$(losetup -f 2>/dev/null)
+        if [ -n "$LOOP" ] && losetup -r "$LOOP" "$UD" 2>/dev/null; then
+            mount -t ext4 -o ro,noload "$LOOP" "$MNT" 2>/dev/null && MOUNTED=2
+        fi
+    fi
+}
+
+unmount_root() {
+    umount "$MNT" 2>/dev/null
+    [ $MOUNTED = 2 ] && losetup -d "$LOOP" 2>/dev/null
+    MOUNTED=0
+}
+
+exherbo_present() { # the Exherbo rootfs on the mounted userdata has an init
+    r=$MNT$EXROOT
+    [ -d "$r" ] || return 1
+    [ -e "$r/sbin/init" ] || [ -e "$r/usr/lib/systemd/systemd" ] || [ -e "$r/lib/systemd/systemd" ]
+}
+
+marker_is_exherbo() {
+    [ -f "$MNT$MARKER" ] && [ "$(head -n 1 "$MNT$MARKER" 2>/dev/null)" = exherbo ]
+}
+
+saved_73_ok() { # saved 7.3 images look usable (full checks are done by write_set)
+    [ "$(head -c 8 "$MNT$STATE/7.3/boot.img" 2>/dev/null)" = 'ANDROID!' ] &&
+        [ "$(head -c 8 "$MNT$STATE/7.3/vendor_boot.img" 2>/dev/null)" = 'VNDRBOOT' ]
+}
+
+# Remove the one-shot marker. Mounted read-only: remount read-write just for the unlink,
+# then read-only again. Never touches anything else.
+clear_marker() {
+    [ -f "$MNT$MARKER" ] || return 0
+    # ext4 mounted ro,noload cannot be remounted read-write (norecovery), so mount it
+    # read-write afresh just for the unlink
+    unmount_root
+    mount_userdata rw
+    if [ $MOUNTED = 1 ]; then
+        rm -f "$MNT$MARKER"
+        sync
+        log "cleared the one-shot Exherbo marker"
+        unmount_root
+        mount_userdata ro
+    else
+        log "cannot mount userdata read-write; the one-shot Exherbo marker stays"
+        unmount_root
+        mount_userdata ro
+    fi
+}
+
+# 7.3: tell boot_arch() to switch_root into the Exherbo rootfs (checked on userdata).
+# $1 = why. Returns 0 if Exherbo will be booted.
+boot_exherbo_73() {
+    [ -n "$UD" ] || UD=$(part userdata)
+    [ -n "$UD" ] || { log "userdata not found, booting Arch 7.3"; return 1; }
+    mount_userdata ro
+    [ $MOUNTED != 0 ] || { log "cannot mount userdata, booting Arch 7.3"; return 1; }
+    if exherbo_present; then
+        echo exherbo > /tmp/tetris-root
+        log "$1: booting Exherbo Linux from $EXROOT"
+        clear_marker
+        unmount_root
+        return 0
+    fi
+    log "Exherbo Linux is not installed ($EXROOT missing), booting Arch 7.3"
+    log "install it from Arch with: sudo bash fork/exherbo/install.sh"
+    clear_marker
+    unmount_root
+    return 1
+}
 
 mmio_read() { # mmio_read <addr>: prints the value, or nothing
     if [ -x $BIN/mmio ]; then $BIN/mmio "$1" 2>/dev/null
@@ -100,7 +203,32 @@ normal_reboot() { # reboot into the kernel on boot_b, not into fastboot
     reboot -f
 }
 
+if [ "$CHOICE" = exherbo ] && [ "$CUR" = 7.3 ]; then
+    boot_exherbo_73 "Exherbo chosen"
+    CHOICE=$CUR
+fi
+
 if [ "$CHOICE" = "$CUR" ]; then
+    # One-shot marker left by "Exherbo Linux 7.3" chosen on 6.1
+    if [ "$CUR" = 7.3 ]; then
+        UD=$(part userdata)
+        if [ -n "$UD" ]; then
+            mount_userdata ro
+            if [ $MOUNTED != 0 ] && marker_is_exherbo; then
+                unmount_root
+                if [ "$REASON" = key ]; then
+                    log "one-shot Exherbo marker ignored: Arch Linux 7.3 was chosen with Power"
+                    mount_userdata ro
+                    [ $MOUNTED != 0 ] && clear_marker
+                    unmount_root
+                else
+                    boot_exherbo_73 "one-shot marker"
+                fi
+            else
+                unmount_root
+            fi
+        fi
+    fi
     # On 6.1, bring Tux back while systemd + Android LXC start (tetris-splash-stop ends it).
     if [ "$CUR" = "6.1" ] && [ -x /bin/tetris-splash ] && [ -f /etc/tux.ppm ] && [ -z "$BOOTPICK_TEST_BIN" ]; then
         setsid /bin/tetris-splash /etc/tux.ppm </dev/null >/dev/null 2>&1 &
@@ -136,22 +264,32 @@ blockdev --setrw "$VB" 2>/dev/null
 UD=$(part userdata)
 [ -n "$UD" ] || fail "userdata not found"
 mkdir -p "$MNT"
-MOUNTED=0
-mount -t ext4 -o ro,noload "$UD" "$MNT" 2>/dev/null && MOUNTED=1
-if [ $MOUNTED = 0 ]; then
-    # a read-only block device cannot replay the journal; read it through a read-only loop
-    # device instead (still never writes userdata)
-    LOOP=$(losetup -f 2>/dev/null)
-    if [ -n "$LOOP" ] && losetup -r "$LOOP" "$UD" 2>/dev/null; then
-        mount -t ext4 -o ro,noload "$LOOP" "$MNT" 2>/dev/null && MOUNTED=2
-    fi
-fi
+mount_userdata ro
 [ $MOUNTED != 0 ] || fail "cannot mount userdata read-only"
 
-unmount_root() {
-    umount "$MNT" 2>/dev/null
-    [ $MOUNTED = 2 ] && losetup -d "$LOOP" 2>/dev/null
-}
+if [ "$CHOICE" = exherbo ]; then
+    # 6.1 -> Exherbo: flash 7.3 and leave a one-shot marker for the 7.3 boot
+    if ! exherbo_present; then
+        unmount_root
+        fail "Exherbo Linux is not installed ($EXROOT missing); install it from Arch with fork/exherbo/install.sh"
+    fi
+    saved_73_ok || { unmount_root; fail "saved 7.3 images are missing from $STATE/7.3"; }
+    unmount_root
+    mount_userdata rw
+    if [ $MOUNTED = 1 ] && mkdir -p "$MNT$STATE" && echo exherbo > "$MNT$MARKER" 2>/dev/null; then
+        sync
+        log "wrote the one-shot Exherbo marker $MARKER"
+    else
+        log "cannot write the one-shot Exherbo marker; pick Exherbo Linux 7.3 in the menu on 7.3"
+    fi
+    unmount_root
+    mount_userdata ro
+    [ $MOUNTED != 0 ] || fail "cannot mount userdata read-only"
+    CHOICE=7.3
+elif [ -f "$MNT$MARKER" ]; then
+    # switching to 6.1 or 7.3 explicitly: a stale marker must not boot Exherbo later
+    clear_marker
+fi
 
 magic_ok() { # magic_ok <file> <magic>
     [ -f "$1" ] && [ "$(head -c 8 "$1")" = "$2" ]

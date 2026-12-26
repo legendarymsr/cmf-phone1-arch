@@ -34,15 +34,32 @@ menu() { # menu <current> <expected> <label> <script...>
 menu 7.3 7.3 "timeout boots the running kernel"
 menu 6.1 6.1 "timeout boots the running kernel"
 menu 7.3 6.1 "Vol- then Power" "wait 1000" "down 114" "up 114" "down 116"
-menu 7.3 fastboot "Vol- twice then Power" "wait 1000" "down 114" "down 114" "down 116"
-menu 7.3 7.3 "Vol- three times wraps around" "wait 1000" "down 114" "down 114" "down 114" "down 116"
+menu 7.3 exherbo "Vol- twice then Power selects Exherbo" "wait 1000" "down 114" "down 114" "down 116"
+menu 7.3 fastboot "Vol- three times then Power" "wait 1000" "down 114" "down 114" "down 114" "down 116"
+menu 7.3 7.3 "Vol- four times wraps around" "wait 1000" "down 114" "down 114" "down 114" "down 114" "down 116"
 menu 6.1 7.3 "Vol+ then Power" "wait 500" "down 115" "down 116"
 menu 6.1 fastboot "Vol+ twice from 6.1" "wait 500" "down 115" "down 115" "down 116"
+menu 6.1 exherbo "Vol+ three times from 6.1 selects Exherbo" "wait 500" "down 115" "down 115" "down 115" "down 116"
+menu 6.1 6.1 "Vol+ four times from 6.1 wraps around" "wait 500" "down 115" "down 115" "down 115" "down 115" "down 116"
 menu 7.3 6.1 "Vol- cancels the countdown" "wait 1000" "down 114" "wait 8000" "down 116"
 menu 7.3 7.3 "key release alone does nothing" "wait 1000" "up 114"
 menu 7.3 7.3 "keys after the timeout are ignored" "wait 4500" "down 114" "down 116"
 menu 7.3 7.3 "no input devices: countdown boots current" "nodes 0"
 menu 7.3 7.3 "no display: running kernel at once" "fb 0" "down 114" "down 116"
+# stderr tells tetris-bootpick how the choice was made (one-shot Exherbo marker)
+reason() { # reason <expected> <label> <args...>
+    local exp=$1 label=$2; shift 2
+    local got
+    got=$("$T/bootmenu" "$@" 2>&1 >/dev/null | sed -n 's/^tetris-bootmenu: reason //p' | tail -n 1)
+    [[ $got == "$exp" ]] && ok "$label (reason $got)" || bad "$label (reason $got, expected $exp)"
+}
+truncate -s $((1080 * 2400 * 4)) "$T/fb.raw"
+printf 'wait 1000\ndown 116\n' > "$T/keys"
+reason key "Power press is reported as key" --current 7.3 --fb "$T/fb.raw" --keys "$T/keys"
+printf '' > "$T/keys"
+reason timeout "countdown is reported as timeout" --current 7.3 --fb "$T/fb.raw" --keys "$T/keys"
+printf 'fb 0\n' > "$T/keys"
+reason nodisplay "no display is reported as nodisplay" --current 7.3 --fb "$T/fb.raw" --keys "$T/keys"
 menu 6.1 6.1 "no display: running kernel at once" "fb 0"
 
 echo "== real countdown timing"

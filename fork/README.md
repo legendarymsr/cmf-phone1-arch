@@ -40,14 +40,20 @@ fork/
 ├── kernel-switch/
 │   ├── README.md              on-device switch between kernel 6.1 and mainline 7.3
 │   └── tetris-kernel.sh       build, back up and switch boot_b/vendor_boot_b from Arch on the phone
-└── hyprland/
-    ├── README.md              mobile Tokyo Night Hyprland for mainline 7.3
-    ├── install.sh             install (with backups) / --uninstall
-    ├── hyprland.lua           Hyprland Lua config (portrait, touch, Tokyo Night)
-    ├── waybar/                top status bar + bottom touch dock
-    ├── fuzzel/, mako/         launcher and notifications
-    ├── scripts/               on-screen keyboard toggle, power menu, session start
-    └── systemd/               cmf-hyprland-73.service + tetris-phosh.service 6.1-only drop-in
+├── hyprland/
+│   ├── README.md              mobile Tokyo Night Hyprland for mainline 7.3
+│   ├── install.sh             install (with backups) / --uninstall
+│   ├── hyprland.lua           Hyprland Lua config (portrait, touch, Tokyo Night)
+│   ├── waybar/                top status bar + bottom touch dock
+│   ├── fuzzel/, mako/         launcher and notifications
+│   ├── scripts/               on-screen keyboard toggle, power menu, session start
+│   └── systemd/               cmf-hyprland-73.service + tetris-phosh.service 6.1-only drop-in
+├── boot-picker/
+│   ├── README.md              on-screen boot menu in the initramfs (Arch 7.3, Arch 6.1, Exherbo 7.3, fastboot)
+│   └── tetris-bootmenu.c, tetris-bootpick.sh, vbtool.py, tests/
+└── exherbo/
+    ├── README.md              Exherbo Linux as a directory on userdata, booted from the boot menu on 7.3
+    └── install.sh             download + verify the aarch64 stage, configure it, chroot helper
 ```
 
 | File | What it does |
@@ -63,6 +69,8 @@ fork/
 | [`battery/`](battery/) | Accurate battery percentage on mainline 7.3: writable gauge anchor, averaged boot estimate, saved/restored charge across reboots and kernel switches |
 | [`kernel-switch/`](kernel-switch/) | Switch between kernel 6.1 and mainline 7.3 from Arch on the phone, without a laptop or USB fastboot |
 | [`hyprland/`](hyprland/) | Mobile Tokyo Night Hyprland (Lua config) that starts on mainline 7.3 instead of nothing-de; 6.1 keeps nothing-de |
+| [`boot-picker/`](boot-picker/) | On-screen boot menu in the initramfs: Arch Linux 7.3, Arch Linux 6.1, Exherbo Linux 7.3, Fastboot Mode |
+| [`exherbo/`](exherbo/) | Exherbo Linux (aarch64 stage) installed as a directory on `userdata` and booted from the boot menu on mainline 7.3, without touching Arch |
 | [U-Boot → fastboot, OTG flashing, slot switching](#u-boot--fastboot-phone-to-phone-otg-flashing-and-slot-switching) | Getting from postmarketOS/U-Boot to stock fastboot and switching between Nothing OS (slot a) and Arch (slot b) |
 
 Get the folder onto the phone:

@@ -7,6 +7,7 @@ without fastboot or a second phone:
 |---|---|
 | **Arch Linux 7.3** (Hyprland) | Writes the saved `/var/lib/tetris-kernel/7.3/{boot,vendor_boot}.img` to `boot_b` + `vendor_boot_b` and reboots. If 7.3 is already running, nothing is written. |
 | **Arch Linux 6.1** (nothing-de) | Same with the saved 6.1 images. |
+| **Exherbo Linux 7.3** | On 7.3: checks `/var/lib/tetris-exherbo/rootfs` on `userdata`, writes `exherbo` to `/tmp/tetris-root`, and the initramfs bind-mounts that directory and `switch_root`s into it (no reboot). On 6.1: checks the rootfs and the saved 7.3 images, writes the one-shot marker `/var/lib/tetris-kernel/next-os` = `exherbo`, writes the 7.3 images and reboots; the next 7.3 boot starts Exherbo if the menu times out. If Exherbo is not installed, it says so and continues with the running kernel. See [`../exherbo/`](../exherbo/). |
 | **Fastboot Mode** | Clears NONRST_REG and reboots with `reboot-mode bootloader`. |
 
 The running kernel is preselected and marked *running*. A 4 s countdown boots it if no key

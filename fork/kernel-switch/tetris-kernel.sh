@@ -888,6 +888,53 @@ bootmenu_add_files() { # bootmenu_add_files <initramfs dir> <repo> <7.3|6.1>
             -fuse-ld=lld -o "$I/bin/mmio" "$repo/initramfs/tools/mmio.c" || die "compiling mmio failed"
     fi
     bootmenu_patch_init "$I/init" "$which" || die "could not add the boot picker to the $which initramfs init"
+    if [[ $which == 7.3 ]]; then
+        exherbo_patch_init "$I/init" || die "could not add the Exherbo root switch to the 7.3 initramfs init"
+    fi
+}
+
+# Exherbo Linux (fork/exherbo): tetris-bootpick writes /tmp/tetris-root = exherbo when
+# "Exherbo Linux 7.3" is chosen (or the one-shot marker from 6.1 asks for it). boot_arch()
+# then bind-mounts /var/lib/tetris-exherbo/rootfs from userdata onto /exroot and
+# switch_roots into that bind mount instead of Arch. A bind mount is a mount point on a
+# different filesystem than the initramfs, which is all busybox switch_root requires, and
+# it needs no loop device and no fixed image size. Only the copy of init in the initramfs
+# is changed; mainline/ is not touched.
+exherbo_patch_init() { # exherbo_patch_init <7.3 initramfs init>
+    python3 - "$1" <<'PY'
+import sys
+path = sys.argv[1]
+s = open(path).read()
+if "tetris-root" in s:
+    sys.exit(0)
+anchor = "    for m in dev proc sys; do mount --move /$m $nr/$m; done\n    exec switch_root $nr /usr/lib/systemd/systemd\n"
+block = r'''    # tetris Exherbo: /tmp/tetris-root = exherbo (written by tetris-bootpick) boots the
+    # Exherbo rootfs directory on userdata through a bind mount instead of Arch
+    init=/usr/lib/systemd/systemd
+    if [ "$(cat /tmp/tetris-root 2>/dev/null)" = exherbo ]; then
+        ex=$nr/var/lib/tetris-exherbo/rootfs
+        mkdir -p /exroot
+        if { [ -e $ex/sbin/init ] || [ -e $ex/usr/lib/systemd/systemd ]; } && mount -o bind "$ex" /exroot; then
+            # Wi-Fi calibration, copied to Arch above; give it to Exherbo too if missing
+            if [ -s $nr/usr/lib/firmware/mediatek/mt6878_wifi_nvram.bin ] &&
+               [ ! -e /exroot/usr/lib/firmware/mediatek/mt6878_wifi_nvram.bin ]; then
+                mkdir -p /exroot/usr/lib/firmware/mediatek
+                cp $nr/usr/lib/firmware/mediatek/mt6878_wifi_nvram.bin /exroot/usr/lib/firmware/mediatek/ 2>/dev/null
+            fi
+            nr=/exroot
+            [ -e /exroot/sbin/init ] && init=/sbin/init
+            log "exherbo: switch_root, $ex bind-mounted"
+        else
+            log "exherbo: $ex missing or bind mount failed, booting Arch"
+        fi
+    fi
+'''
+if s.count(anchor) != 1:
+    sys.exit("exherbo: expected exactly one switch_root in the 7.3 init")
+s = s.replace(anchor, block + "    for m in dev proc sys; do mount --move /$m $nr/$m; done\n    exec switch_root $nr $init\n")
+open(path, "w").write(s)
+PY
+    sh -n "$1" || die "7.3 init has a syntax error after the Exherbo change"
 }
 
 rd_kind() { # rd_kind <ramdisk>: lz4-legacy | lz4 | gzip | none | unknown

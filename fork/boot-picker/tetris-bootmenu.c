@@ -6,13 +6,14 @@
  *
  *     Arch Linux 7.3 (Hyprland)
  *     Arch Linux 6.1 (nothing-de)
+ *     Exherbo Linux 7.3
  *     Fastboot Mode
  *
  *   Vol+ / Vol-  move the selection (stops the countdown)
  *   Power        boot the selection
  *   no key       boot the running kernel after the countdown (4 s)
  *
- * Prints exactly one word on stdout: "7.3", "6.1", "fastboot", or the running kernel
+ * Prints exactly one word on stdout: "7.3", "6.1", "exherbo", "fastboot", or the running kernel
  * when there is no display (then nothing is drawn and it returns at once, so boot
  * never waits or hangs). Status messages go to stderr and /dev/kmsg.
  *
@@ -224,11 +225,12 @@ static void msg(const char *s)
 }
 
 /* ---------------------------------------------------------------- menu model */
-enum { ACT_73, ACT_61, ACT_FASTBOOT };
+enum { ACT_73, ACT_61, ACT_EXHERBO, ACT_FASTBOOT };
 struct entry { const char *title, *sub, *token; int action; };
 static const struct entry entries[] = {
 	{ "Arch Linux 7.3", "Hyprland", "7.3", ACT_73 },
 	{ "Arch Linux 6.1", "nothing-de", "6.1", ACT_61 },
+	{ "Exherbo Linux 7.3", "cave / paludis, on 7.3", "exherbo", ACT_EXHERBO },
 	{ "Fastboot Mode", "Rescue over USB", "fastboot", ACT_FASTBOOT },
 };
 #define NENTRIES ((int)(sizeof(entries) / sizeof(entries[0])))
@@ -245,6 +247,7 @@ struct menu {
 	int done;         /* 1 when a choice was made */
 	int timeout_total;
 	int moved;        /* any volume key seen */
+	const char *reason; /* how the choice was made: timeout, key, limit */
 };
 
 static void menu_init(struct menu *m, int current, int timeout_ms)
@@ -256,6 +259,7 @@ static void menu_init(struct menu *m, int current, int timeout_ms)
 	m->done = timeout_ms <= 0;
 	m->moved = 0;
 	m->timeout_total = timeout_ms;
+	m->reason = timeout_ms > 0 ? "timeout" : "key";
 }
 
 /* a key press (value 1). Returns 1 if the screen changed. */
@@ -274,6 +278,7 @@ static int menu_key(struct menu *m, int code)
 	}
 	if (code == KEY_POWER) {
 		m->done = 1;
+		m->reason = "key";
 		return 1;
 	}
 	return 0;
@@ -432,6 +437,11 @@ static void draw_menu(struct surface *s, const struct menu *m)
 	margin = s->w * 6 / 100;
 	card_h = FONT_H * mid + FONT_H * small + s->h * 5 / 100;
 	gap = s->h * 25 / 1000;
+	if (NENTRIES > 3) {
+		/* four entries: slightly shorter cards and gaps, same layout otherwise */
+		card_h = FONT_H * mid + FONT_H * small + s->h * 3 / 100;
+		gap = s->h * 18 / 1000;
+	}
 
 	for (int i = 0; i < NENTRIES; i++) {
 		int x = margin, w = s->w - 2 * margin;
@@ -1019,6 +1029,7 @@ static int run(int argc, char **argv)
 	if (!have_display) {
 		vt_graphics(0);
 		msg("no display available, booting the running kernel");
+		msg("reason nodisplay");
 		x_write(1, entries[m.current].token, slen(entries[m.current].token));
 		x_write(1, "\n", 1);
 		return 0;
@@ -1081,6 +1092,7 @@ static int run(int argc, char **argv)
 			if (now > deadline) {
 				m.sel = m.current;
 				m.done = 1;
+				m.reason = "limit";
 			}
 		}
 	}
@@ -1092,6 +1104,18 @@ static int run(int argc, char **argv)
 	 * tetris-phosh.service on 6.1. */
 	vt_graphics(0);
 	(void)used_drm;
+	{
+		/* stderr only: lets tetris-bootpick tell a countdown timeout from a Power press */
+		char rb[48];
+		const char *rp = "reason ";
+		int rn = 0;
+		while (*rp)
+			rb[rn++] = *rp++;
+		for (rp = m.reason; *rp && rn < 40; rp++)
+			rb[rn++] = *rp;
+		rb[rn] = 0;
+		msg(rb);
+	}
 	x_write(1, entries[m.sel].token, slen(entries[m.sel].token));
 	x_write(1, "\n", 1);
 	return 0;
