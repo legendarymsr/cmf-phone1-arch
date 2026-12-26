@@ -665,6 +665,7 @@ PY
     fi
 
     mkdir -p "$B73"
+    rm -f "$B73/vendor_boot.img.before-bootmenu"
     install -m644 "$WORK/boot.img" "$B73/boot.img"
     install -m644 "$WORK/vendor_boot.img" "$B73/vendor_boot.img"
     (cd "$B73" && sha256sum boot.img > boot.img.sha256 && sha256sum vendor_boot.img > vendor_boot.img.sha256)
@@ -838,7 +839,11 @@ bootmenu_repack_saved() { # bootmenu_repack_saved <dir> <7.3|6.1> <repo> [force 
         return 0
     fi
     if (( force )) && [[ -f $d/vendor_boot.img.before-bootmenu ]]; then
-        src=$d/vendor_boot.img.before-bootmenu
+        if [[ -f $d/boot.img && $d/boot.img -nt $d/vendor_boot.img.before-bootmenu ]]; then
+            warn "$which: ignoring stale vendor_boot.img.before-bootmenu (older than boot.img)"
+        else
+            src=$d/vendor_boot.img.before-bootmenu
+        fi
     fi
     t=$(mktemp -d)
     python3 "$BM_VBTOOL" info "$src" || { rm -rf "$t"; die "$which: cannot read the saved vendor_boot.img"; }
