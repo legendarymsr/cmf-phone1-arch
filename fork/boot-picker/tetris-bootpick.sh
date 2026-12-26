@@ -69,6 +69,10 @@ clear_nonrst() { # the 7.3 shim's progress mark; harmless on 6.1
 }
 
 if [ "$CHOICE" = "$CUR" ]; then
+    # On 6.1, bring Tux back while systemd + Android LXC start (tetris-splash-stop ends it).
+    if [ "$CUR" = "6.1" ] && [ -x /bin/tetris-splash ] && [ -f /etc/tux.ppm ] && [ -z "$BOOTPICK_TEST_BIN" ]; then
+        setsid /bin/tetris-splash /etc/tux.ppm </dev/null >/dev/null 2>&1 &
+    fi
     exit 0
 fi
 

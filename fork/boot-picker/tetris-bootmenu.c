@@ -1088,8 +1088,9 @@ static int run(int argc, char **argv)
 	draw_menu(&s, &m);
 	if (fbfile)
 		close_surface(&s);
-	/* leave the picture on screen; restore text mode only on fbdev so the next
-	 * console output is not lost. Keep KD_GRAPHICS: switch_root follows soon. */
+	/* Restore KD_TEXT before exit: leaving tty0 in KD_GRAPHICS stalls chvt 7 in
+	 * tetris-phosh.service on 6.1. */
+	vt_graphics(0);
 	(void)used_drm;
 	x_write(1, entries[m.sel].token, slen(entries[m.sel].token));
 	x_write(1, "\n", 1);
