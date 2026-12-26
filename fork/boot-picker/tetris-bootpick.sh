@@ -45,7 +45,12 @@ esac
 
 # The 6.1 splash keeps a DRM dumb buffer on screen and holds DRM master; stop it so the
 # menu can take the display (it has a 60 s failsafe anyway).
-killall tetris-splash 2>/dev/null || true
+if killall tetris-splash 2>/dev/null; then
+    for _i in 1 2 3 4 5; do
+        pidof tetris-splash >/dev/null 2>&1 || break
+        usleep 100000 2>/dev/null || sleep 1
+    done
+fi
 
 CHOICE=$CUR
 if [ -x $BIN/tetris-bootmenu ]; then

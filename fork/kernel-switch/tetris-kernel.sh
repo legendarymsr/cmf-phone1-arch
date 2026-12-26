@@ -758,7 +758,13 @@ bootmenu_patch_init() { # bootmenu_patch_init <init> <7.3|6.1>
 import sys
 path, which = sys.argv[1], sys.argv[2]
 s = open(path).read()
+# Clean up earlier 6.1 hook that ran after mount --move /dev /proc /sys
+old_61 = ('        # tetris boot picker: menu on the display before starting Arch\n'
+          '        [ -x /bin/tetris-bootpick ] && /bin/tetris-bootpick\n')
+if which == "6.1" and old_61 in s:
+    s = s.replace(old_61, "")
 if "tetris-bootpick" in s:
+    open(path, "w").write(s)
     sys.exit(0)
 if which == "7.3":
     # right before boot_arch, which sets every sd* device read-only
@@ -767,10 +773,10 @@ if which == "7.3":
            "[ -x /bin/tetris-bootpick ] && /bin/tetris-bootpick\n")
     new = add + anchor
 else:
-    # 6.1: only on the way to the Arch root, after the 3 s debug-key window
-    anchor = '        exec switch_root /newroot /usr/lib/systemd/systemd\n'
-    add = ('        # tetris boot picker: menu on the display before starting Arch\n'
-           '        [ -x /bin/tetris-bootpick ] && /bin/tetris-bootpick\n')
+    # 6.1: before mkdir -p /newroot so /dev, /proc, /sys are still mounted and userdata is not mounted rw yet
+    anchor = 'mkdir -p /newroot\n'
+    add = ('# tetris boot picker: menu on the display before mounting userdata or moving /dev /proc /sys\n'
+           '[ -z "$KEYPRESS" ] && [ -x /bin/tetris-bootpick ] && /bin/tetris-bootpick\n')
     new = add + anchor
 if s.count(anchor) != 1:
     sys.exit(f"boot picker: expected exactly one insertion point in the {which} init")
@@ -824,16 +830,19 @@ bootmenu_present() { # bootmenu_present <vendor_boot image>: 0 if its ramdisk ha
 
 # Repack a saved vendor_boot image with the picker added to its ramdisk. The original is
 # kept as vendor_boot.img.before-bootmenu. boot.img is not changed.
-bootmenu_repack_saved() { # bootmenu_repack_saved <dir> <7.3|6.1> <repo>
-    local d=$1 which=$2 repo=$3 t comp
+bootmenu_repack_saved() { # bootmenu_repack_saved <dir> <7.3|6.1> <repo> [force 0|1]
+    local d=$1 which=$2 repo=$3 force=${4:-0} t comp src=$1/vendor_boot.img
     check_image "$d/vendor_boot.img" 'VNDRBOOT' "$which saved vendor_boot"
-    if bootmenu_present "$d/vendor_boot.img"; then
-        info "$which: boot picker already in the saved vendor_boot.img"
+    if (( ! force )) && bootmenu_present "$d/vendor_boot.img"; then
+        info "$which: boot picker already in the saved vendor_boot.img (use --force to rebuild it)"
         return 0
     fi
+    if (( force )) && [[ -f $d/vendor_boot.img.before-bootmenu ]]; then
+        src=$d/vendor_boot.img.before-bootmenu
+    fi
     t=$(mktemp -d)
-    python3 "$BM_VBTOOL" info "$d/vendor_boot.img" || { rm -rf "$t"; die "$which: cannot read the saved vendor_boot.img"; }
-    python3 "$BM_VBTOOL" extract "$d/vendor_boot.img" "$t/rd" || { rm -rf "$t"; die "$which: cannot extract the ramdisk"; }
+    python3 "$BM_VBTOOL" info "$src" || { rm -rf "$t"; die "$which: cannot read the saved vendor_boot.img"; }
+    python3 "$BM_VBTOOL" extract "$src" "$t/rd" || { rm -rf "$t"; die "$which: cannot extract the ramdisk"; }
     comp=$(rd_kind "$t/rd")
     [[ $comp != unknown ]] || { rm -rf "$t"; die "$which: unknown ramdisk compression"; }
     rd_decompress "$t/rd" "$t/cpio" || { rm -rf "$t"; die "$which: ramdisk decompression failed"; }
@@ -848,7 +857,7 @@ bootmenu_repack_saved() { # bootmenu_repack_saved <dir> <7.3|6.1> <repo>
         gzip) gzip -9 -c "$t/new.cpio" > "$t/new.rd" ;;
         none) cp "$t/new.cpio" "$t/new.rd" ;;
     esac
-    python3 "$BM_VBTOOL" replace "$d/vendor_boot.img" "$t/new.rd" "$t/vendor_boot.img" || { rm -rf "$t"; die "$which: repacking vendor_boot failed"; }
+    python3 "$BM_VBTOOL" replace "$src" "$t/new.rd" "$t/vendor_boot.img" || { rm -rf "$t"; die "$which: repacking vendor_boot failed"; }
     check_image "$t/vendor_boot.img" 'VNDRBOOT' "$which repacked vendor_boot"
     bootmenu_present "$t/vendor_boot.img" || { rm -rf "$t"; die "$which: repacked vendor_boot does not contain the boot picker"; }
     if [[ -b $VB_PART ]] && (( $(stat -c%s "$t/vendor_boot.img") > $(part_size "$VB_PART") )); then
@@ -863,11 +872,12 @@ bootmenu_repack_saved() { # bootmenu_repack_saved <dir> <7.3|6.1> <repo>
 
 cmd_install_bootmenu() {
     need_root install-bootmenu
-    local repo flash=0 a repo_arg=""
+    local repo flash=0 force=0 a repo_arg=""
     while [[ $# -gt 0 ]]; do
         a=$1
         case $a in
             --flash) flash=1 ;;
+            --force) force=1 ;;
             --repo) repo_arg=${2:?--repo needs a directory}; shift ;;
             --repo=*) repo_arg=${1#--repo=} ;;
             *) die "install-bootmenu: unknown option $a" ;;
@@ -882,9 +892,9 @@ cmd_install_bootmenu() {
     command -v cpio >/dev/null || die "cpio not found (pacman -S cpio)"
 
     [[ -f $B61/vendor_boot.img ]] || die "no 6.1 backup in $B61; run 'sudo tetris-kernel backup-6.1' while running 6.1 first"
-    bootmenu_repack_saved "$B61" 6.1 "$repo"
+    bootmenu_repack_saved "$B61" 6.1 "$repo" "$force"
     if [[ -f $B73/vendor_boot.img ]]; then
-        bootmenu_repack_saved "$B73" 7.3 "$repo"
+        bootmenu_repack_saved "$B73" 7.3 "$repo" "$force"
     else
         info "no saved 7.3 images yet; 'build-7.3' adds the boot picker by itself"
     fi
