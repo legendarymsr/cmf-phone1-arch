@@ -1,0 +1,165 @@
+--- a/drivers/power/supply/mt6375-gauge.c
++++ b/drivers/power/supply/mt6375-gauge.c
+@@ -13,6 +13,10 @@
+  *
+  * - At probe the charge is estimated from the open-circuit voltage: VBAT corrected by the
+  *   current times the battery's internal resistance, looked up in the battery's OCV table.
++ *   A single sample taken during the boot current spikes overestimates the charge (the IR
++ *   correction follows the spike), so the probe averages several samples and limits the
++ *   correction. Userspace can also anchor the charge (write charge_now) to restore the
++ *   state saved before the last reboot or kernel switch.
+  * - Every poll the charge moves with the coulomb counter.
+  * - At rest (|I| < 50 mA for 30 min) the voltage is close to the OCV again; a quarter of
+  *   the difference to the OCV estimate is taken over, so errors fade without jumps.
+@@ -63,6 +67,14 @@
+ #define FULL_MAX_UA		150000
+ #define FULL_MIN_UA		(-50000)
+ #define DEFAULT_RBAT_UOHM	150000
++#define BOOT_OCV_SAMPLES	5
++#define BOOT_OCV_SAMPLE_MS	20
++/*
++ * Largest IR correction of the boot estimate. The battery node's
++ * factory-internal-resistance-micro-ohms (135 mOhm) is the DC resistance; a boot current
++ * spike of 1-2 A would otherwise lift the estimated OCV by 150-270 mV (10-20 %).
++ */
++#define BOOT_IR_COMP_MAX_UV	60000
+ 
+ struct mt6375_gauge {
+ 	struct device *dev;
+@@ -221,6 +233,44 @@
+ 	return 0;
+ }
+ 
++/*
++ * Cold-boot OCV estimate: average BOOT_OCV_SAMPLES readings of VBAT and the current,
++ * BOOT_OCV_SAMPLE_MS apart, so one boot spike does not decide the starting charge, and
++ * limit the IR correction to BOOT_IR_COMP_MAX_UV.
++ */
++static int mt6375_gauge_boot_ocv_charge(struct mt6375_gauge *g, int *uv_avg, int *ua_avg,
++				       s64 *uah)
++{
++	s64 uv_sum = 0, ua_sum = 0;
++	int i, uv, ua, rbat, comp, ocv, pct, ret;
++
++	for (i = 0; i < BOOT_OCV_SAMPLES; i++) {
++		if (i)
++			msleep(BOOT_OCV_SAMPLE_MS);
++		ret = mt6375_gauge_current(g, &ua);
++		if (!ret)
++			ret = mt6375_gauge_vbat(g, &uv);
++		if (ret)
++			return ret;
++		uv_sum += uv;
++		ua_sum += ua;
++	}
++	*uv_avg = div_s64(uv_sum, BOOT_OCV_SAMPLES);
++	*ua_avg = div_s64(ua_sum, BOOT_OCV_SAMPLES);
++
++	rbat = g->info->factory_internal_resistance_uohm > 0 ?
++		g->info->factory_internal_resistance_uohm : DEFAULT_RBAT_UOHM;
++	/* the current is positive while charging: the terminal voltage is above the OCV */
++	comp = (int)div_s64((s64)*ua_avg * rbat, 1000000);
++	comp = clamp(comp, -BOOT_IR_COMP_MAX_UV, BOOT_IR_COMP_MAX_UV);
++	ocv = *uv_avg - comp;
++	pct = power_supply_batinfo_ocv2cap(g->info, ocv, 25);
++	if (pct < 0)
++		return pct;
++	*uah = div_s64(g->full_uah * pct, 100);
++	return 0;
++}
++
+ static int mt6375_gauge_capacity(struct mt6375_gauge *g)
+ {
+ 	int pct = (int)div64_s64(g->charge_uah * 100 + g->full_uah / 2, g->full_uah);
+@@ -402,12 +452,67 @@
+ 	return ret;
+ }
+ 
++/*
++ * Userspace anchor (fork/battery): writing charge_now sets the remaining charge, e.g. to
++ * the state saved before a reboot plus the charge the coulomb counter counted meanwhile.
++ * Writing charge_full restores a learnt capacity (70..110 % of the design capacity).
++ */
++static int mt6375_gauge_set(struct power_supply *psy, enum power_supply_property psp,
++			    const union power_supply_propval *val)
++{
++	struct mt6375_gauge *g = power_supply_get_drvdata(psy);
++	s64 car, design;
++	int ret;
++
++	if (!READ_ONCE(g->ready))
++		return -ENODATA;
++
++	switch (psp) {
++	case POWER_SUPPLY_PROP_CHARGE_NOW:
++		if (val->intval < 0)
++			return -EINVAL;
++		/* the coulomb counter as of now, so the next poll counts from here */
++		ret = mt6375_gauge_car(g, &car);
++		if (ret)
++			return ret;
++		mutex_lock(&g->lock);
++		g->car_uah = car;
++		mt6375_gauge_anchor(g, val->intval, false);
++		g->capacity = mt6375_gauge_capacity(g);
++		mutex_unlock(&g->lock);
++		break;
++	case POWER_SUPPLY_PROP_CHARGE_FULL:
++		design = g->info->charge_full_design_uah;
++		if (val->intval < design * 7 / 10 || val->intval > design * 11 / 10)
++			return -EINVAL;
++		mutex_lock(&g->lock);
++		g->full_uah = val->intval;
++		g->charge_uah = clamp_t(s64, g->charge_uah, 0, g->full_uah);
++		g->capacity = mt6375_gauge_capacity(g);
++		mutex_unlock(&g->lock);
++		break;
++	default:
++		return -EINVAL;
++	}
++	power_supply_changed(g->psy);
++	return 0;
++}
++
++static int mt6375_gauge_writeable(struct power_supply *psy,
++				  enum power_supply_property psp)
++{
++	return psp == POWER_SUPPLY_PROP_CHARGE_NOW ||
++	       psp == POWER_SUPPLY_PROP_CHARGE_FULL;
++}
++
+ static const struct power_supply_desc mt6375_gauge_desc = {
+ 	.name = "mt6375-battery",
+ 	.type = POWER_SUPPLY_TYPE_BATTERY,
+ 	.properties = mt6375_gauge_props,
+ 	.num_properties = ARRAY_SIZE(mt6375_gauge_props),
+ 	.get_property = mt6375_gauge_get,
++	.set_property = mt6375_gauge_set,
++	.property_is_writeable = mt6375_gauge_writeable,
+ };
+ 
+ static int mt6375_gauge_probe(struct platform_device *pdev)
+@@ -454,20 +559,17 @@
+ 				     "the battery needs charge-full-design and an OCV table\n");
+ 	g->full_uah = g->info->charge_full_design_uah;
+ 
+-	ret = mt6375_gauge_current(g, &ua);
++	ret = mt6375_gauge_boot_ocv_charge(g, &uv, &ua, &charge);
+ 	if (!ret)
+ 		ret = mt6375_gauge_car(g, &g->car_uah);
+-	if (!ret)
+-		ret = mt6375_gauge_vbat(g, &uv);
+-	if (!ret)
+-		ret = mt6375_gauge_ocv_charge(g, uv, ua, &charge);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "cannot read the gauge\n");
+ 	g->charging = ua > REST_UA / 2;
+ 	mt6375_gauge_anchor(g, charge, false);
+ 	g->capacity = mt6375_gauge_capacity(g);
+ 	WRITE_ONCE(g->ready, true);
+-	dev_info(dev, "%d mV, %d mA: %d %% of %lld mAh\n", uv / 1000, ua / 1000, g->capacity,
++	dev_info(dev, "%d mV, %d mA (boot average): %d %% of %lld mAh\n", uv / 1000,
++		 ua / 1000, g->capacity,
+ 		 div_s64(g->full_uah, 1000));
+ 
+ 	ret = devm_delayed_work_autocancel(dev, &g->work, mt6375_gauge_poll);

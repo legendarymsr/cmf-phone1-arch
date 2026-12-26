@@ -106,6 +106,7 @@ cmd_install() {
         echo "$repo" > "$STATE/repo"
         info "remembered repo: $repo"
     fi
+    install_normal_reboot_hook
     info "installed /usr/local/bin/tetris-kernel"
     echo "Next: sudo tetris-kernel status"
 }
@@ -324,6 +325,26 @@ prepare_source() { # prepare_source <repo>
     fi
 }
 
+# fork/battery: make charge_now/charge_full of mt6375-battery writable (userspace anchor)
+# and average the boot OCV estimate. Applied after mainline/ is copied into the tree, so a
+# fresh copy of mainline/drivers/power/supply/mt6375-gauge.c gets it again on every build.
+apply_battery_patch() { # apply_battery_patch <repo> <kernel tree>
+    local repo=$1 tree=$2 p=$1/fork/battery/mt6375-gauge-anchor.patch
+    local f=$2/drivers/power/supply/mt6375-gauge.c
+    [[ -f $p ]] || die "$p not found (git pull?)"
+    [[ -f $f ]] || die "$f not found in the kernel tree"
+    if grep -q mt6375_gauge_boot_ocv_charge "$f"; then
+        info "battery anchor patch already applied"
+        return 0
+    fi
+    patch -p1 -d "$tree" --dry-run --forward --no-backup-if-mismatch -s < "$p" >/dev/null ||
+        die "fork/battery/mt6375-gauge-anchor.patch does not apply to $f"
+    patch -p1 -d "$tree" --forward --no-backup-if-mismatch -s < "$p" ||
+        die "applying fork/battery/mt6375-gauge-anchor.patch failed"
+    grep -q mt6375_gauge_boot_ocv_charge "$f" || die "battery anchor patch did not apply"
+    info "applied fork/battery/mt6375-gauge-anchor.patch"
+}
+
 # ---------------------------------------------------------------- permanent init
 # Rewrites a copy of mainline/test/boot73/init so that it mounts userdata read-write and
 # switch_roots without the guard service or the hold/panic timer. Each replacement must
@@ -509,6 +530,7 @@ cmd_build() {
             install -m644 "$f" "$T/arch/arm64/boot/dts/mediatek/"
     done
     install -m644 "$repo/mainline/configs/tetris.config" "$T/arch/arm64/configs/tetris.config"
+    apply_battery_patch "$repo" "$T"
 
     local MK=(make -C "$T" ARCH=arm64 LLVM=1 O="$B")
     info "configuring (defconfig tetris.config)"
@@ -688,6 +710,75 @@ write_part() { # write_part <image> <partition>
     echo "  wrote $img -> $part ($n bytes, verified)"
 }
 
+# A normal reboot must not land in fastboot. NONRST_REG2 (0x1c00a024) bits 0-3 are the
+# boot mode LK uses after a clean reboot (3 = bootloader). The 7.3 shim sets them to 3 on
+# every 7.3 boot, and the kernel's syscon-reboot-mode only writes a mode named in the
+# device tree on reboot(2) with a command; a plain reboot leaves the 3, so the phone
+# stops in fastboot. Clear those bits (and the shim's progress mark in NONRST_REG).
+mmio_tool() {
+    local c
+    for c in /usr/local/lib/tetris73/mmio /bin/mmio; do
+        [[ -x $c ]] && { echo "$c"; return 0; }
+    done
+    return 1
+}
+
+mmio_py() { # mmio_py <addr> [hex value]: read or write through /dev/mem (no mmio binary)
+    python3 - "$@" <<'PY'
+import mmap, os, struct, sys
+addr = int(sys.argv[1], 16)
+fd = os.open("/dev/mem", os.O_RDWR | os.O_SYNC)
+base = addr & ~0xfff
+m = mmap.mmap(fd, 4096, mmap.MAP_SHARED, mmap.PROT_READ | mmap.PROT_WRITE, offset=base)
+if len(sys.argv) > 2:
+    struct.pack_into("<I", m, addr - base, int(sys.argv[2], 16))
+else:
+    print("0x%08x" % struct.unpack_from("<I", m, addr - base)[0])
+PY
+}
+
+prepare_normal_reboot() {
+    local tool="" v new
+    tool=$(mmio_tool || true)
+    rd() { if [[ -n $tool ]]; then "$tool" "$1" 2>/dev/null; else mmio_py "$1" 2>/dev/null; fi; }
+    wr() { if [[ -n $tool ]]; then "$tool" "$1" "$2" >/dev/null 2>&1; else mmio_py "$1" "$2" >/dev/null 2>&1; fi; }
+    if [[ -z $tool ]] && ! command -v python3 >/dev/null; then
+        warn "no mmio tool and no python3; cannot clear the fastboot boot mode"
+        return 0
+    fi
+    wr 0x1c00a020 0 || warn "could not clear NONRST_REG"
+    v=$(rd 0x1c00a024 || true)
+    if [[ $v =~ ^0x[0-9a-fA-F]+$ ]]; then
+        new=$(printf '0x%x' $(( v & ~0xf )))
+        wr 0x1c00a024 "$new" || warn "could not clear the boot mode"
+        info "boot mode cleared for a normal reboot (NONRST_REG2 $v -> $new)"
+    else
+        warn "cannot read NONRST_REG2 (got '${v:-nothing}'); the reboot may stop in fastboot"
+    fi
+}
+
+# Plain reboots (power menu "Reboot", sudo reboot) on 7.3 would also keep the shim's
+# fastboot boot mode, so clear it late in every systemd reboot as well.
+install_normal_reboot_hook() {
+    cat > /etc/systemd/system/tetris-normal-reboot.service <<'UNIT'
+[Unit]
+Description=Clear the fastboot boot mode left by the 7.3 shim before a normal reboot
+DefaultDependencies=no
+Before=reboot.target shutdown.target umount.target final.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tetris-kernel prepare-reboot
+
+[Install]
+WantedBy=reboot.target
+UNIT
+    systemctl daemon-reload 2>/dev/null || true
+    systemctl enable tetris-normal-reboot.service >/dev/null 2>&1 ||
+        warn "could not enable tetris-normal-reboot.service"
+    info "installed tetris-normal-reboot.service (clears the fastboot boot mode before reboot)"
+}
+
 cmd_use() {
     need_root use
     local target="" reboot=0 a d p img rs
@@ -725,6 +816,7 @@ cmd_use() {
     [[ -f $d/mode ]] && echo "  $target: $(cat "$d/mode")"
     if (( reboot )); then
         info "rebooting into $target"
+        prepare_normal_reboot
         sync
         systemctl reboot || reboot
     else
@@ -940,6 +1032,7 @@ main() {
         backup-6.1|backup) cmd_backup "$@" ;;
         build-7.3|build) cmd_build "$@" ;;
         use|switch) cmd_use "$@" ;;
+        prepare-reboot) need_root prepare-reboot; prepare_normal_reboot ;;
         install-bootmenu|install-bootmenu-6.1) cmd_install_bootmenu "$@" ;;
         -h|--help|help|"") usage ;;
         *) usage; die "unknown command: $cmd" ;;

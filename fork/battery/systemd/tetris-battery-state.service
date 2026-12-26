@@ -1,0 +1,12 @@
+[Unit]
+Description=Restore the CMF Phone 1 battery gauge anchor at boot and save it at shutdown
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/tetris-battery/tetris-battery-state.sh restore
+ExecStop=/usr/local/lib/tetris-battery/tetris-battery-state.sh save
+
+[Install]
+WantedBy=multi-user.target

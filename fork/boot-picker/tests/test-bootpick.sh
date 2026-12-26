@@ -22,7 +22,8 @@ setup() { # setup <running kernel release>
 S
     printf '#!/bin/sh\necho "reboot $*" >> /tmp/bpt/log\nexit 0\n' > $T/bin/reboot
     printf '#!/bin/sh\necho "reboot-mode $*" >> /tmp/bpt/log\nexit 0\n' > $T/bin/reboot-mode
-    printf '#!/bin/sh\necho "mmio $*" >> /tmp/bpt/log\n' > $T/bin/mmio
+    # mmio stub: reads of NONRST_REG2 return the 7.3 shim's value (boot mode 3 = fastboot)
+    printf '#!/bin/sh\necho "mmio $*" >> /tmp/bpt/log\n[ $# -eq 1 ] && [ "$1" = 0x1c00a024 ] && echo 0x60000003\nexit 0\n' > $T/bin/mmio
     chmod +x $T/bin/*
 }
 menu() { printf '#!/bin/sh\necho "menu $*" >> /tmp/bpt/log\necho %s\n' "$1" > $T/bin/tetris-bootmenu; chmod +x $T/bin/tetris-bootmenu; }
@@ -41,6 +42,7 @@ check "7.3 picks 6.1: boot_b <- 6.1" "holds $T/parts/boot_b $S/6.1/boot.img"
 check "7.3 picks 6.1: vendor_boot_b <- 6.1" "holds $T/parts/vendor_boot_b $S/6.1/vendor_boot.img"
 check "7.3 picks 6.1: reboots" "grep -qx 'reboot -f' $T/log"
 check "7.3 picks 6.1: NONRST cleared" "grep -q 'mmio 0x1c00a020 0' $T/log"
+check "7.3 picks 6.1: fastboot boot mode cleared" "grep -qx 'mmio 0x1c00a024 0x60000000' $T/log"
 check "slot a untouched" "grep -q untouched $T/parts/boot_a"
 check "userdata unmounted" "! mountpoint -q $T/mnt"
 
@@ -48,12 +50,14 @@ setup 6.1.99-android; menu 7.3; run
 check "6.1 picks 7.3: boot_b <- 7.3" "holds $T/parts/boot_b $S/7.3/boot.img"
 check "6.1 picks 7.3: vendor_boot_b <- 7.3" "holds $T/parts/vendor_boot_b $S/7.3/vendor_boot.img"
 check "6.1 picks 7.3: reboots" "grep -qx 'reboot -f' $T/log"
+check "6.1 picks 7.3: fastboot boot mode cleared" "grep -qx 'mmio 0x1c00a024 0x60000000' $T/log"
 
 setup 6.1.99-android; menu 6.1; run
 check "6.1 picks 6.1: no writes" "! holds $T/parts/boot_b $S/6.1/boot.img && ! grep -q reboot $T/log"
 
 setup 7.3.0-tetris; menu fastboot; run
 check "fastboot: reboot-mode bootloader" "grep -qx 'reboot-mode bootloader' $T/log"
+check "fastboot: boot mode not cleared" "! grep -q 'mmio 0x1c00a024 0x' $T/log"
 check "fastboot: no writes" "! holds $T/parts/boot_b $S/6.1/boot.img"
 
 setup 7.3.0-tetris; menu garbage; run

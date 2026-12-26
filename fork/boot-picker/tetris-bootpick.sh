@@ -8,7 +8,8 @@
 #                                    /var/lib/tetris-kernel/<target>/{boot,vendor_boot}.img
 #                                    (ANDROID! / VNDRBOOT magic, size <= partition),
 #                                    make boot_b + vendor_boot_b writable, dd both,
-#                                    read back and compare, sync, clear NONRST_REG, reboot.
+#                                    read back and compare, sync, clear NONRST_REG and the
+#                                    boot-mode bits of NONRST_REG2, reboot.
 #                                    If anything fails, boot_b is put back to the running
 #                                    kernel's saved images when possible and this boot continues.
 # Only boot_b and vendor_boot_b are ever written. Slot a (Nothing OS) is never touched.
@@ -62,10 +63,41 @@ case "$CHOICE" in
 esac
 log "running $CUR, chosen $CHOICE"
 
-clear_nonrst() { # the 7.3 shim's progress mark; harmless on 6.1
-    if [ -x $BIN/mmio ]; then $BIN/mmio 0x1c00a020 0 >/dev/null 2>&1
-    elif command -v devmem >/dev/null 2>&1; then devmem 0x1c00a020 32 0 >/dev/null 2>&1
+mmio_read() { # mmio_read <addr>: prints the value, or nothing
+    if [ -x $BIN/mmio ]; then $BIN/mmio "$1" 2>/dev/null
+    elif command -v devmem >/dev/null 2>&1; then devmem "$1" 32 2>/dev/null
     fi
+}
+
+mmio_write() { # mmio_write <addr> <hex value>
+    if [ -x $BIN/mmio ]; then $BIN/mmio "$1" "$2" >/dev/null 2>&1
+    elif command -v devmem >/dev/null 2>&1; then devmem "$1" 32 "$2" >/dev/null 2>&1
+    fi
+}
+
+clear_nonrst() { # the 7.3 shim's progress mark; harmless on 6.1
+    mmio_write 0x1c00a020 0
+}
+
+# NONRST_REG2 (0x1c00a024) bits 0-3 are the boot mode LK uses after a clean reboot
+# (3 = bootloader/fastboot, syscon-reboot-mode offset 0x24 mask 0xf). The 7.3 shim sets
+# them to 3 on every 7.3 boot, and a normal reboot does not clear them (reboot-mode only
+# writes a mode that is named in the device tree, and there is no mode-normal), so a
+# plain reboot from 7.3 lands in fastboot. Clear only those bits before rebooting into
+# the other kernel; the stage bits stay as they are.
+clear_boot_mode() {
+    v=$(mmio_read 0x1c00a024)
+    case $v in
+        0x*) mmio_write 0x1c00a024 "$(printf '0x%x' $((v & ~0xf)))" ;;
+        *) log "cannot read NONRST_REG2; boot mode left as it is" ;;
+    esac
+}
+
+normal_reboot() { # reboot into the kernel on boot_b, not into fastboot
+    clear_nonrst
+    clear_boot_mode
+    sync
+    reboot -f
 }
 
 if [ "$CHOICE" = "$CUR" ]; then
@@ -156,9 +188,7 @@ write_set() { # write_set <dir name>: returns 0 if both partitions read back ide
 if write_set "$CHOICE"; then
     log "boot_b + vendor_boot_b now hold $CHOICE, rebooting"
     unmount_root
-    clear_nonrst
-    sync
-    reboot -f
+    normal_reboot
     sleep 5
     exit 0
 fi

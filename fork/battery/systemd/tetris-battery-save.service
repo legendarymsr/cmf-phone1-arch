@@ -1,0 +1,7 @@
+[Unit]
+Description=Save the CMF Phone 1 battery gauge state
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/tetris-battery/tetris-battery-state.sh save

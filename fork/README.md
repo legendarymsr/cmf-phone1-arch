@@ -33,6 +33,10 @@ fork/
 ├── mainline-charging/
 │   ├── README.md              mainline 7.3 charging additions and how to test them on slot b
 │   └── mainline-charging.patch
+├── battery/
+│   ├── README.md              accurate battery percentage on mainline 7.3
+│   ├── mt6375-gauge-anchor.patch
+│   ├── tetris-battery-state.sh, install.sh, systemd/, tests/
 ├── kernel-switch/
 │   ├── README.md              on-device switch between kernel 6.1 and mainline 7.3
 │   └── tetris-kernel.sh       build, back up and switch boot_b/vendor_boot_b from Arch on the phone
@@ -56,6 +60,7 @@ fork/
 | [`installer/install-cmf-arch.sh`](#installerinstall-cmf-archsh) | The all-in-one installer, including phone-to-phone flashing from an Android chroot |
 | [`kernelsu/`](#kernelsu) | KernelSU/Magisk module that installs the `cmf-arch-install` helper on a rooted Android host |
 | [`mainline-charging/`](mainline-charging/) | Mainline 7.3 charging: MT6375 HK AUXADC, battery temperature, charger VBUS/IBUS, SC8541 charge pump |
+| [`battery/`](battery/) | Accurate battery percentage on mainline 7.3: writable gauge anchor, averaged boot estimate, saved/restored charge across reboots and kernel switches |
 | [`kernel-switch/`](kernel-switch/) | Switch between kernel 6.1 and mainline 7.3 from Arch on the phone, without a laptop or USB fastboot |
 | [`hyprland/`](hyprland/) | Mobile Tokyo Night Hyprland (Lua config) that starts on mainline 7.3 instead of nothing-de; 6.1 keeps nothing-de |
 | [U-Boot → fastboot, OTG flashing, slot switching](#u-boot--fastboot-phone-to-phone-otg-flashing-and-slot-switching) | Getting from postmarketOS/U-Boot to stock fastboot and switching between Nothing OS (slot a) and Arch (slot b) |

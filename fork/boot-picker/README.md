@@ -28,7 +28,7 @@ switching is documented only as `fastboot --set-active=a`. Pick **Fastboot Mode*
 - `tetris-bootpick.sh` — installed as `/bin/tetris-bootpick`. Runs the menu and does the switch:
   mounts `userdata` read-only (`ro,noload`), checks the `ANDROID!` / `VNDRBOOT` headers and that
   each image fits its partition, makes `boot_b` / `vendor_boot_b` writable, writes both, reads
-  them back, syncs, clears NONRST_REG (`mmio 0x1c00a020 0`) and reboots. If a write fails it
+  them back, syncs, clears NONRST_REG (`mmio 0x1c00a020 0`) and the fastboot boot-mode bits of NONRST_REG2 (`0x1c00a024`, bits 0-3; the 7.3 shim sets them to 3, and a plain reboot leaves them, which sent the switch into fastboot) and reboots. If a write fails it
   puts the running kernel's saved images back; if that fails too it reboots to fastboot.
   Only `boot_b` and `vendor_boot_b` are written.
 - `vbtool.py` — extracts and replaces the vendor ramdisk of a `vendor_boot` v3/v4 image,
