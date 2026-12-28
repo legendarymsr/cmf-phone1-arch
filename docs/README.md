@@ -49,5 +49,5 @@ The short version for people in a hurry is the main [README](../README.md).
 
 ## Status
 
-This documentation describes the state of `main` (November 2026). When scripts change, the
+This documentation describes the state of `main` (December 2026). When scripts change, the
 affected sections should be updated in the same commit.

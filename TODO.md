@@ -27,13 +27,13 @@ Status values as in the README. All ports live in `mainline/`, build for the pho
 ### MT6375: all parts written; next: the HK auxadc and the SC8541 charge pump
 
 Core (`mainline/drivers/mfd/mt6375.c`), Type-C (`tcpci_mt6375.c`), charger
-(`mt6375-charger.c`) and ADC (`mainline/drivers/iio/adc/mt6375-adc.c`) are written and build; none has run (see "Not run yet" below).
+(`mt6375-charger.c`) and ADC (`mainline/drivers/iio/adc/mt6375-adc.c`) are written and bind in the 7.3 test boot since 4 Dec (see "Only usable on 7.3" below).
 
-1. ~~**ADC**~~ done 4 Dec: `mainline/drivers/iio/adc/mt6375-adc.c` (built for 6.1 and 7.3, not run;
+1. ~~**ADC**~~ done 4 Dec: `mainline/drivers/iio/adc/mt6375-adc.c` (built for 6.1 and 7.3, binds on 7.3;
    scales checked against the vendor ADC). Binding not checked with dt-schema (install
    `dtschema` and run `make dt_binding_check` in the 7.3 tree).
 2. ~~**Gauge**~~ done 4 Dec with our own algorithm (owner's choice):
-   `mainline/drivers/power/supply/mt6375-gauge.c`, built for 6.1 and 7.3, not run; current
+   `mainline/drivers/power/supply/mt6375-gauge.c`, built for 6.1 and 7.3, reports the level on 7.3; current
    conversion checked against the vendor driver. Open: battery temperature (the vendor reads
    it through the HK auxadc `mediatek,mt6375-auxadc`, no port yet), tuning the anchors on a
    7.x kernel (rest time, full condition), saving the level across reboots (userspace).
@@ -42,9 +42,9 @@ Core (`mainline/drivers/mfd/mt6375.c`), Type-C (`tcpci_mt6375.c`), charger
    SC8541 charge pump (I2C11 0x6a, vendor `sc8541_charger.c`) for fast charging and PD above 5 V
    (then add higher sink PDOs in `mainline/dts/tetris-mt6375.dtsi`).
 
-### Not run yet (built only)
+### Only usable on 7.3
 
-These need a 7.x kernel on the phone; on the vendor kernel the MT6375 core would take the chip
+These bind in the 7.3 test boot since 4 Dec. They need a 7.x kernel on the phone; on the vendor kernel the MT6375 core would take the chip
 from the vendor charger and gauge (charging and battery level would stop).
 
 - `mainline/drivers/mfd/mt6375.c`, `mainline/drivers/usb/typec/tcpm/tcpci_mt6375.c`,

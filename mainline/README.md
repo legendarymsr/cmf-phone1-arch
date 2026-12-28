@@ -79,9 +79,11 @@ after two changes to mainline drivers that `apply-to-tree.sh` makes: phy-mtk-xsp
 bootloader's parked USB2 port, mtu3 supports `mediatek,force-vbus`. The preloader reads a non-zero
 NONRST_REG as the saved reset status, so the shim's mark made every reset of the 7.3 kernel an
 abnormal boot and LK booted it again; the init clears the mark, and since 11 Dec a test boot
-returns to fastboot by itself (a hang before the init still loops, TODO.md). Since then clocks, regulators,
-storage, GPU, Wi-Fi, Bluetooth, sound and the display have drivers too; TODO.md lists the runs. The
-phone has no reachable UART.
+returns to fastboot by itself (a hang before the init still loops, TODO.md). Since then
+the clocks, the PMIC regulators, UFS, the GPU, Wi-Fi, Bluetooth, sound and the display have drivers
+too, and Arch Linux boots from the phone's storage (read-only so far). Still missing: the modem and
+the deep sleep states. The current state is in the [main README](../README.md#what-a-mainline-7x-kernel-needs)
+and TODO.md lists the runs. The phone has no reachable UART.
 
 Larger edits of existing kernel files are in `tree-patches/`, `apply-to-tree.sh` applies them last.
 

@@ -51,5 +51,5 @@ Die Kurzfassung für den eiligen Leser steht in der Haupt-[README](../../README.
 
 ## Stand
 
-Diese Dokumentation beschreibt den Stand von `main` (November 2026). Wenn sich Skripte ändern, sollten die betroffenen Abschnitte
+Diese Dokumentation beschreibt den Stand von `main` (Dezember 2026). Wenn sich Skripte ändern, sollten die betroffenen Abschnitte
 im selben Commit angepasst werden.
