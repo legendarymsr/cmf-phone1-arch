@@ -1,0 +1,47 @@
+fullwindow_start=NO
+panel_size=small
+small_icons=NO
+show_back=YES
+show_forw=YES
+show_reload=YES
+show_stop=YES
+show_url=YES
+show_home=NO
+show_save=NO
+show_bookmarks=NO
+show_tools=NO
+show_filemenu=NO
+show_clear_url=NO
+show_search=NO
+show_help=NO
+show_progress_box=NO
+show_quit_dialog=NO
+
+font_factor=1.4
+font_min_size=12
+limit_text_width=YES
+
+# dark pages
+bg_color=0x1a1b26
+allow_white_bg=NO
+contrast_visited_color=YES
+
+# dark toolbar, tabs and URL bar
+ui_main_bg_color=0x16161e
+ui_fg_color=0xc0caf5
+ui_text_bg_color=0x24283b
+ui_selection_color=0x7aa2f7
+ui_button_highlight_color=0x283457
+ui_tab_bg_color=0x16161e
+ui_tab_fg_color=0x565f89
+ui_tab_active_bg_color=0x1a1b26
+ui_tab_active_fg_color=0xbb9af7
+
+http_user_agent="Mozilla/5.0 (Linux; Android 14; Mobile) Dillo/3.2.0"
+start_page="https://html.duckduckgo.com/html/"
+home="https://html.duckduckgo.com/html/"
+search_url="dd DuckDuckGo https://html.duckduckgo.com/html/?q=%s"
+focus_new_tab=YES
+middle_click_opens_new_tab=YES
+enterpress_forces_submit=YES
+load_background_images=NO

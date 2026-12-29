@@ -1,0 +1,5 @@
+* { background-color: #1a1b26 !important; color: #c0caf5 !important; border-color: #3b4261 !important; }
+a, a * { color: #7aa2f7 !important; }
+a:visited, a:visited * { color: #bb9af7 !important; }
+input, textarea, select, button { background-color: #24283b !important; color: #c0caf5 !important; }
+pre, code { background-color: #16161e !important; color: #9ece6a !important; }
