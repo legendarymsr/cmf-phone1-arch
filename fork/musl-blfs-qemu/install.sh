@@ -50,7 +50,7 @@ case ":$PATH:" in
 esac
 echo ""
 echo "Next steps:"
-echo "  1. musl-blfs-vm deps            # install qemu-system-aarch64 + edk2-aarch64 via pacman"
+echo "  1. musl-blfs-vm deps            # install qemu-system-aarch64 via pacman + fetch aarch64 UEFI firmware"
 echo "  2. musl-blfs-vm init            # download Alpine aarch64 cloud image & create disks"
 echo "  3. musl-blfs-vm start           # boot build VM & unattended-provision toolchain"
 echo "  4. musl-blfs-vm build           # run checkpointed musl LFS + BLFS + kernel build"

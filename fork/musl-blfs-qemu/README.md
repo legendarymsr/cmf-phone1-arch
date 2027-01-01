@@ -41,7 +41,7 @@ If the build is interrupted or you stop the VM overnight, simply run `musl-blfs-
 1. **Host controller (`musl-blfs-vm`)**:
    - Auto-detects `/dev/kvm` on aarch64 (`-accel kvm -cpu host`).
    - Falls back to multi-threaded TCG (`-accel tcg,thread=multi -cpu cortex-a57`) when KVM is unavailable.
-   - Boots the official **Alpine 3.25.1 aarch64 cloud-init** image under UEFI (`edk2-aarch64`) with a NoCloud `cidata.iso` seed that installs the build toolchain and enables key-only root SSH on `127.0.0.1:2222`.
+   - Boots the official **Alpine 3.25.1 aarch64 cloud-init** image under UEFI (edk2 `QEMU_EFI.fd`, fetched by `deps` since Arch Linux ARM has no edk2 package) with a NoCloud `cidata.iso` seed that installs the build toolchain and enables key-only root SSH on `127.0.0.1:2222`.
    - Attaches a second qcow2 disk (`/dev/vdb`, default `16G`) as the dedicated musl LFS + BLFS target.
 2. **Inside the VM (`build-musl-blfs.sh` + `blfs.conf`)**:
    - **Phase 1–2 (MLFS cross-toolchain & temporary tools)**: builds an `aarch64-lfs-linux-musl` cross toolchain (`binutils`, `gcc`, `linux-headers`, `musl 1.2.6`, `libstdc++`) and temporary tools into `/mnt/lfs`.
@@ -53,7 +53,7 @@ If the build is interrupted or you stop the VM overnight, simply run `musl-blfs-
 
 | Command | Description |
 |---|---|
-| `musl-blfs-vm deps` | Install `qemu-system-aarch64`, `qemu-img`, `edk2-aarch64`, `openssh`, `curl`, `libisoburn` via `pacman` |
+| `musl-blfs-vm deps` | Install `qemu-system-aarch64`, `qemu-img`, `openssh`, `curl`, `libisoburn`, `zstd` via `pacman` (Arch Linux ARM names) and fetch aarch64 UEFI firmware |
 | `musl-blfs-vm init` | Download Alpine aarch64 cloud image, create `build-host.qcow2` (8G) & `blfs-target.qcow2` (16G), generate SSH key & `cidata.iso` |
 | `musl-blfs-vm start` | Boot the Alpine build VM and wait for SSH + first-boot cloud-init provisioning |
 | `musl-blfs-vm stop` | Gracefully shut down the build VM |

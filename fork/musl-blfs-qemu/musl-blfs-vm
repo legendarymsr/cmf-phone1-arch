@@ -56,6 +56,7 @@ find_uefi() {
   fi
   local p
   for p in \
+    "$WORK_DIR/firmware/QEMU_EFI.fd" \
     /usr/share/edk2/aarch64/QEMU_EFI.fd \
     /usr/share/edk2-armvirt/aarch64/QEMU_EFI.fd \
     /usr/share/AAVMF/AAVMF_CODE.fd \
@@ -66,7 +67,7 @@ find_uefi() {
       return 0
     fi
   done
-  die "aarch64 UEFI firmware not found. Run 'musl-blfs-vm deps' (installs edk2-aarch64 on Arch) or set UEFI_FW=..."
+  die "aarch64 UEFI firmware not found. Run 'musl-blfs-vm deps' (fetches aarch64 UEFI firmware) or set UEFI_FW=..."
 }
 
 detect_accel() {
@@ -103,12 +104,40 @@ vm_ssh_raw() {
 
 cmd_deps() {
   if ! command -v pacman >/dev/null 2>&1; then
-    die "pacman not found. Install manually: qemu-system-aarch64, qemu-img, edk2-aarch64/AAVMF, openssh, curl, xorriso (or cdrtools)."
+    die "pacman not found. Install manually: qemu-system-aarch64, qemu-img, openssh, curl, xorriso (or cdrtools), plus aarch64 UEFI firmware (QEMU_EFI.fd)."
   fi
-  local pkgs=(qemu-system-aarch64 qemu-img edk2-aarch64 openssh curl libisoburn)
+  # Arch Linux ARM (aarch64) package names; no edk2 package there
+  local pkgs=(qemu-system-aarch64 qemu-img openssh curl libisoburn zstd)
   log "Installing Arch packages: ${pkgs[*]}"
   sudo pacman -S --needed "${pkgs[@]}"
+  get_uefi_fw
   log "Dependencies ready."
+}
+
+# Arch Linux ARM has no edk2-aarch64 package. Arch's x86_64 repo ships it as an
+# arch-independent ("any") package, so fetch that and extract QEMU_EFI.fd.
+get_uefi_fw() {
+  local fw_dir="$WORK_DIR/firmware"
+  if [ -r "$fw_dir/QEMU_EFI.fd" ]; then
+    log "UEFI firmware already present: $fw_dir/QEMU_EFI.fd"
+    return 0
+  fi
+  local p
+  for p in /usr/share/edk2/aarch64/QEMU_EFI.fd /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/qemu/edk2-aarch64-code.fd; do
+    if [ -r "$p" ]; then log "Using system UEFI firmware: $p"; return 0; fi
+  done
+  local mirror="${EDK2_MIRROR:-https://geo.mirror.pkgbuild.com/extra/os/x86_64}"
+  local pkg tmp
+  pkg="$(curl -fsSL "$mirror/" | grep -o 'edk2-aarch64-[^"]*-any\.pkg\.tar\.zst' | sort -u | tail -n1)"
+  [ -n "$pkg" ] || die "Could not find edk2-aarch64 on $mirror. Set UEFI_FW=/path/to/QEMU_EFI.fd."
+  log "Fetching aarch64 UEFI firmware ($pkg)..."
+  mkdir -p "$fw_dir"
+  tmp="$(mktemp -d)"
+  curl -fL --retry 3 -o "$tmp/$pkg" "$mirror/$pkg"
+  tar --zstd -xf "$tmp/$pkg" -C "$tmp" usr/share/edk2/aarch64/QEMU_EFI.fd usr/share/edk2/aarch64/QEMU_VARS.fd
+  cp "$tmp/usr/share/edk2/aarch64/QEMU_EFI.fd" "$tmp/usr/share/edk2/aarch64/QEMU_VARS.fd" "$fw_dir/"
+  rm -rf "$tmp"
+  log "UEFI firmware installed to $fw_dir/QEMU_EFI.fd"
 }
 
 make_seed_iso() {
@@ -483,7 +512,7 @@ musl-blfs-vm — Build and boot a musl LFS + BLFS system in QEMU on Arch (aarch6
 Usage: musl-blfs-vm <command> [args...]
 
 Commands:
-  deps            Install required Arch packages via pacman (qemu-system-aarch64, edk2-aarch64, ...)
+  deps            Install required Arch packages via pacman (qemu-system-aarch64, qemu-img, ... + UEFI firmware)
   init            Download Alpine aarch64 cloud image, create disks & NoCloud seed ISO
   start           Boot the Alpine build VM and wait for SSH + unattended provisioning
   stop            Cleanly shut down the build VM
