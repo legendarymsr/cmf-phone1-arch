@@ -38,7 +38,7 @@ If the build stops, run `musl-blfs-vm build` (or `resume`). Finished steps are l
 
 The host architecture is detected automatically:
 
-- **aarch64 host (the phone):** musl 1.2.6 is built once into `native/toolchain/musl`, and its `musl-gcc` wrapper makes the host gcc (glibc) compile and link against musl. No cross toolchain download.
+- **aarch64 host (the phone):** the prebuilt, statically linked `aarch64-linux-musl-native` toolchain from https://musl.cc is downloaded into `native/toolchain/`. The kernel is built with the host gcc.
 - **Other hosts (for example x86_64):** the prebuilt `aarch64-linux-musl` cross toolchain from https://musl.cc is downloaded into `native/toolchain/`, and the kernel is built with `ARCH=arm64 CROSS_COMPILE=aarch64-linux-musl-`.
 - `MUSL_CC=/path/to/compiler` overrides the compiler.
 
@@ -98,6 +98,6 @@ RUN_SSH_PORT=2223
 
 Full `all` from scratch with the cross toolchain already downloaded: about 5 min 49 s. Sources 5 s, headers 8 s, musl 12 s, BusyBox 25 s, Dropbear 11 s, kernel 287 s. Booting under TCG reached the login prompt in a few seconds, and Dropbear answered on port 2223.
 
-The native aarch64 path (musl-gcc on the phone) has not been run on real aarch64 hardware yet.
+The native aarch64 path uses the same musl.cc toolchain layout as the tested x86_64 cross path (native build of the toolchain itself), but has not been run end to end on aarch64 hardware yet.
 
 Old VM disks from the earlier flow (`build-host.qcow2`, `blfs-target.qcow2`) are left in place. Delete them yourself if you want the space back.

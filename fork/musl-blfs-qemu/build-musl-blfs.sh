@@ -37,7 +37,11 @@ else
 fi
 # Directory that holds the downloaded toolchain (cross) or the musl-gcc wrapper.
 TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-}"
-MUSL_CC_URL="${MUSL_CC_URL:-https://musl.cc/aarch64-linux-musl-cross.tgz}"
+case "$(uname -m)" in
+  aarch64|arm64) MUSL_TC_NAME="aarch64-linux-musl-native" ;;
+  *) MUSL_TC_NAME="aarch64-linux-musl-cross" ;;
+esac
+MUSL_CC_URL="${MUSL_CC_URL:-https://musl.cc/$MUSL_TC_NAME.tgz}"
 TARGET_HOSTNAME="${TARGET_HOSTNAME:-musl-blfs}"
 TOKYO_NIGHT="${TOKYO_NIGHT:-1}"
 KERNEL_VER="${KERNEL_VER:-7.3.11}"
@@ -74,6 +78,10 @@ else
   SRC="$LFS/sources"
 fi
 STATE="$SRC/.state"
+# Builds made with the old musl-gcc wrapper (aarch64 hosts) must redo toolwrap + musl.
+if [ -f "$SRC/.toolbin/lfs-cc" ] && grep -q '/musl/bin/musl-gcc' "$SRC/.toolbin/lfs-cc" && [ -f "$STATE" ]; then
+  sed -i -e '/^03-toolwrap$/d' -e '/^05-musl$/d' "$STATE"
+fi
 LOGDIR="$SRC/.logs"
 BUILDROOT="$SRC/.build"
 TOOLS="$SRC/.toolbin"
@@ -283,32 +291,21 @@ https://dl.suckless.org/tools/dmenu-5.3.tar.gz
 # Pick the musl compiler for native builds.
 # Sets CC_REAL (the compiler the wrapper calls) and KCROSS (kernel CROSS_COMPILE).
 setup_native_cc() {
-  local host tc
-  host="$(uname -m)"
+  local tc
   [ -n "$TOOLCHAIN_DIR" ] || TOOLCHAIN_DIR="$(dirname "$LFS")/toolchain"
   mkdir -p "$TOOLCHAIN_DIR"
   if [ -n "${MUSL_CC:-}" ]; then
     CC_REAL="$MUSL_CC"
-  elif [ "$host" = "aarch64" ] || [ "$host" = "arm64" ]; then
-    # Native aarch64: host gcc + musl's own musl-gcc wrapper, built once.
-    if [ ! -x "$TOOLCHAIN_DIR/musl/bin/musl-gcc" ]; then
-      echo "Building musl-gcc wrapper from musl 1.2.6 (native aarch64)..."
-      unpack musl
-      ./configure --prefix="$TOOLCHAIN_DIR/musl" --syslibdir="$TOOLCHAIN_DIR/musl/lib" --disable-static
-      make
-      make install
-      cleanup_build musl
-    fi
-    CC_REAL="$TOOLCHAIN_DIR/musl/bin/musl-gcc"
   else
-    # Other host (e.g. x86_64): prebuilt aarch64-linux-musl cross toolchain.
-    tc="$TOOLCHAIN_DIR/aarch64-linux-musl-cross"
+    # Prebuilt, statically linked musl.cc toolchain: aarch64-linux-musl-native on
+    # aarch64 hosts (runs on the phone), aarch64-linux-musl-cross elsewhere.
+    tc="$TOOLCHAIN_DIR/$MUSL_TC_NAME"
     if [ ! -x "$tc/bin/aarch64-linux-musl-gcc" ]; then
-      echo "Downloading aarch64-linux-musl cross toolchain from $MUSL_CC_URL ..."
-      curl -fL --retry 3 -o "$TOOLCHAIN_DIR/cross.tgz.part" "$MUSL_CC_URL"
-      mv "$TOOLCHAIN_DIR/cross.tgz.part" "$TOOLCHAIN_DIR/cross.tgz"
-      tar -xzf "$TOOLCHAIN_DIR/cross.tgz" -C "$TOOLCHAIN_DIR"
-      rm -f "$TOOLCHAIN_DIR/cross.tgz"
+      echo "Downloading $MUSL_TC_NAME toolchain from $MUSL_CC_URL ..."
+      curl -fL --retry 3 -o "$TOOLCHAIN_DIR/tc.tgz.part" "$MUSL_CC_URL"
+      mv "$TOOLCHAIN_DIR/tc.tgz.part" "$TOOLCHAIN_DIR/tc.tgz"
+      tar -xzf "$TOOLCHAIN_DIR/tc.tgz" -C "$TOOLCHAIN_DIR"
+      rm -f "$TOOLCHAIN_DIR/tc.tgz"
     fi
     CC_REAL="$tc/bin/aarch64-linux-musl-gcc"
     # musl's own build calls aarch64-linux-musl-ar etc. by name.
@@ -360,8 +357,9 @@ s_headers() {
 s_musl() {
   use_sysroot
   # 03-toolwrap may have been skipped on resume; make sure the cross tools are on PATH.
-  if [ "$NATIVE" = "1" ] && [ -d "$TOOLCHAIN_DIR/aarch64-linux-musl-cross/bin" ]; then
-    export PATH="$TOOLCHAIN_DIR/aarch64-linux-musl-cross/bin:$PATH"
+  [ -n "$TOOLCHAIN_DIR" ] || TOOLCHAIN_DIR="$(dirname "$LFS")/toolchain"
+  if [ "$NATIVE" = "1" ] && [ -d "$TOOLCHAIN_DIR/$MUSL_TC_NAME/bin" ]; then
+    export PATH="$TOOLCHAIN_DIR/$MUSL_TC_NAME/bin:$PATH"
   fi
   unpack musl
   local muslcc="gcc"
