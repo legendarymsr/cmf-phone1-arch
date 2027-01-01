@@ -26,8 +26,8 @@ HALF_NPROC=$(( HOST_NPROC / 2 ))
 VM_CPUS="${VM_CPUS:-$HALF_NPROC}"
 BUILD_JOBS="${BUILD_JOBS:-$HALF_NPROC}"
 VM_RAM="${VM_RAM:-2048}"
-HOST_DISK_SIZE="${HOST_DISK_SIZE:-8G}"
-BLFS_DISK_SIZE="${BLFS_DISK_SIZE:-16G}"
+HOST_DISK_SIZE="${HOST_DISK_SIZE:-6G}"
+BLFS_DISK_SIZE="${BLFS_DISK_SIZE:-6G}"
 SSH_PORT="${SSH_PORT:-2222}"
 RUN_SSH_PORT="${RUN_SSH_PORT:-2223}"
 UEFI_FW="${UEFI_FW:-}"
@@ -254,7 +254,7 @@ cmd_start() {
     cpu_arg="host"
   else
     accel_arg="tcg,thread=multi"
-    cpu_arg="cortex-a57"
+    cpu_arg="${TCG_CPU:-max,pauth-impdef=on}"
   fi
 
   log "Starting Alpine build VM ($accel, $VM_CPUS vCPU, ${VM_RAM}M RAM, SSH 127.0.0.1:$SSH_PORT)..."
@@ -275,8 +275,8 @@ cmd_start() {
     -pidfile "$PID_FILE" \
     -daemonize \
     -device virtio-rng-pci \
-    -drive "if=virtio,file=$HOST_DISK,format=qcow2,cache=writeback" \
-    -drive "if=virtio,file=$TARGET_DISK,format=qcow2,cache=writeback" \
+    -drive "if=virtio,file=$HOST_DISK,format=qcow2,cache=unsafe" \
+    -drive "if=virtio,file=$TARGET_DISK,format=qcow2,cache=unsafe" \
     -drive "if=virtio,file=$SEED_ISO,format=raw,readonly=on,media=cdrom" \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
     -device virtio-net-pci,netdev=net0
@@ -306,12 +306,8 @@ cmd_start() {
     vm_ssh_raw '
       set -eu
       apk update
-      apk add --no-cache \
-        build-base bash bison flex gawk texinfo perl python3 patch xz zstd \
-        curl wget git bc e2fsprogs parted linux-headers rsync meson ninja \
-        cmake pkgconf openssl-dev elfutils-dev findutils diffutils grep sed \
-        tar gzip bzip2 coreutils util-linux file cpio ncurses-dev libffi-dev \
-        m4 autoconf automake libtool shadow kbd
+      # Only what the minimal musl + busybox + dropbear + tiny kernel build needs.
+      apk add --no-cache build-base bash bc bison flex perl curl xz bzip2 e2fsprogs parted openssl
       date -u > /etc/musl-blfs-provisioned
     '
     log "Build host provisioned and ready."
@@ -484,7 +480,7 @@ cmd_run() {
     cpu_arg="host"
   else
     accel_arg="tcg,thread=multi"
-    cpu_arg="cortex-a57"
+    cpu_arg="${TCG_CPU:-max,pauth-impdef=on}"
   fi
 
   log "Booting musl BLFS VM ($accel, $VM_CPUS vCPU, ${VM_RAM}M RAM, SSH 127.0.0.1:$RUN_SSH_PORT)..."
@@ -500,9 +496,18 @@ cmd_run() {
     -append "root=/dev/vda1 rw console=ttyAMA0 init=/sbin/init" \
     -nographic \
     -device virtio-rng-pci \
-    -drive "if=virtio,file=$TARGET_DISK,format=qcow2,cache=writeback" \
+    -drive "if=virtio,file=$TARGET_DISK,format=qcow2,cache=unsafe" \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${RUN_SSH_PORT}-:22" \
     -device virtio-net-pci,netdev=net0
+}
+
+cmd_all() {
+  cmd_init
+  cmd_start
+  cmd_build "$@"
+  cmd_extract_kernel
+  cmd_stop
+  log "Build finished. Boot it with: musl-blfs-vm run"
 }
 
 cmd_help() {
@@ -512,6 +517,7 @@ musl-blfs-vm — Build and boot a musl LFS + BLFS system in QEMU on Arch (aarch6
 Usage: musl-blfs-vm <command> [args...]
 
 Commands:
+  all             init + start + build + extract-kernel + stop
   deps            Install required Arch packages via pacman (qemu-system-aarch64, qemu-img, ... + UEFI firmware)
   init            Download Alpine aarch64 cloud image, create disks & NoCloud seed ISO
   start           Boot the Alpine build VM and wait for SSH + unattended provisioning
@@ -529,7 +535,7 @@ Environment / $WORK_DIR/config.env overrides:
   VM_CPUS         vCPUs (default: half of host nproc = $HALF_NPROC)
   BUILD_JOBS      make -j inside VM (default: half of host nproc = $HALF_NPROC)
   VM_RAM          RAM in MiB (default: 2048)
-  BLFS_DISK_SIZE  Target musl BLFS qcow2 size (default: 16G)
+  BLFS_DISK_SIZE  Target musl BLFS qcow2 size (default: 6G)
   SSH_PORT        Build VM SSH port on 127.0.0.1 (default: 2222)
   RUN_SSH_PORT    Finished musl BLFS VM SSH port on 127.0.0.1 (default: 2223)
   FORCE_TCG=1     Force TCG even if /dev/kvm is present
@@ -537,6 +543,7 @@ EOF
 }
 
 case "${1:-help}" in
+  all)            shift; cmd_all "$@" ;;
   deps)           shift; cmd_deps "$@" ;;
   init)           shift; cmd_init "$@" ;;
   start)          shift; cmd_start "$@" ;;
