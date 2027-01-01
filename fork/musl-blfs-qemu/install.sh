@@ -50,9 +50,5 @@ case ":$PATH:" in
 esac
 echo ""
 echo "Next steps:"
-echo "  1. musl-blfs-vm deps            # install qemu-system-aarch64 via pacman + fetch aarch64 UEFI firmware"
-echo "  2. musl-blfs-vm init            # download Alpine aarch64 cloud image & create disks"
-echo "  3. musl-blfs-vm start           # boot build VM & unattended-provision toolchain"
-echo "  4. musl-blfs-vm build           # run checkpointed musl LFS + BLFS + kernel build"
-echo "  5. musl-blfs-vm extract-kernel  # copy built /boot/Image to host"
-echo "  6. musl-blfs-vm run             # boot your finished musl BLFS VM"
+echo "  musl-blfs-vm all    # install build tools, build natively, create the disk image"
+echo "  musl-blfs-vm run    # boot the finished musl system in QEMU (login root / musl)"

@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # build-musl-blfs.sh — minimal musl LFS for the aarch64 QEMU virt machine.
-# Runs inside the Alpine aarch64 build VM as root.
+#
+# Native mode (NATIVE=1): runs on the host as a normal user.
+#   aarch64 host: builds musl and uses its musl-gcc wrapper around the host gcc.
+#   x86_64 host:  uses an aarch64-linux-musl cross toolchain (musl.cc).
+#   $LFS is a plain directory (sysroot); no disk, no mount, no root.
+# VM mode (NATIVE=0): runs inside the Alpine aarch64 build VM as root.
 #
 # Alpine's own gcc is already an aarch64 musl compiler, so there is no cross
 # toolchain and no temporary-tools pass. Every package is built with that gcc
@@ -23,8 +28,16 @@ if [ -f "$CONF_FILE" ]; then
   . "$CONF_FILE"
 fi
 
+NATIVE="${NATIVE:-0}"
 TARGET_DISK="${TARGET_DISK:-/dev/vdb}"
-LFS="${LFS:-/mnt/lfs}"
+if [ "$NATIVE" = "1" ]; then
+  LFS="${LFS:?NATIVE=1 needs LFS=<sysroot directory>}"
+else
+  LFS="${LFS:-/mnt/lfs}"
+fi
+# Directory that holds the downloaded toolchain (cross) or the musl-gcc wrapper.
+TOOLCHAIN_DIR="${TOOLCHAIN_DIR:-}"
+MUSL_CC_URL="${MUSL_CC_URL:-https://musl.cc/aarch64-linux-musl-cross.tgz}"
 TARGET_HOSTNAME="${TARGET_HOSTNAME:-musl-blfs}"
 TOKYO_NIGHT="${TOKYO_NIGHT:-1}"
 KERNEL_VER="${KERNEL_VER:-7.3.11}"
@@ -55,7 +68,11 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-SRC="$LFS/sources"
+if [ "$NATIVE" = "1" ]; then
+  SRC="${SRC_DIR:-$(dirname "$LFS")/sources}"
+else
+  SRC="$LFS/sources"
+fi
 STATE="$SRC/.state"
 LOGDIR="$SRC/.logs"
 BUILDROOT="$SRC/.build"
@@ -63,6 +80,7 @@ TOOLS="$SRC/.toolbin"
 
 export LFS JOBS LC_ALL=POSIX
 export MAKEFLAGS="-j${JOBS}"
+export PATH="$PATH:/usr/sbin:/sbin"
 export CFLAGS="-O2 -pipe"
 export CXXFLAGS="-O2 -pipe"
 export FORCE_UNSAFE_CONFIGURE=1
@@ -115,7 +133,13 @@ run_step() {
     log "Running step: $name (log: $logfile, JOBS=$JOBS)"
     local t0 t1
     t0="$(date +%s)"
-    if ( set -euo pipefail; "$fn" ) >"$logfile" 2>&1; then
+    # Not an `if` condition: bash ignores set -e inside a tested subshell.
+    local rc=0
+    set +e
+    ( set -euo pipefail; "$fn" ) >"$logfile" 2>&1
+    rc=$?
+    set -e
+    if [ "$rc" -eq 0 ]; then
       t1="$(date +%s)"
       mark_done "$name"
       ok "$name ($((t1 - t0))s)"
@@ -142,6 +166,12 @@ fetch_one() {
   mv "$SRC/${fname}.part" "$SRC/$fname"
 }
 
+# autoconf --host: required when cross compiling from a non-aarch64 host.
+cfg_host=()
+if [ "$NATIVE" = "1" ] && [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ]; then
+  cfg_host=(--host=aarch64-linux-musl)
+fi
+
 want() {
   local p
   for p in $BLFS_PACKAGES; do
@@ -152,6 +182,10 @@ want() {
 
 # ---------------------------------------------------------------- disk
 prep_disk() {
+  if [ "$NATIVE" = "1" ]; then
+    mkdir -p "$LFS" "$SRC" "$LOGDIR" "$BUILDROOT"
+    return 0
+  fi
   local part="${TARGET_DISK}1"
   [ -b "$TARGET_DISK" ] || { fail "Target disk $TARGET_DISK not found"; exit 1; }
   if [ ! -b "$part" ]; then
@@ -246,12 +280,59 @@ https://dl.suckless.org/st/st-0.9.2.tar.gz
 https://dl.suckless.org/tools/dmenu-5.3.tar.gz
 "
 
+# Pick the musl compiler for native builds.
+# Sets CC_REAL (the compiler the wrapper calls) and KCROSS (kernel CROSS_COMPILE).
+setup_native_cc() {
+  local host tc
+  host="$(uname -m)"
+  [ -n "$TOOLCHAIN_DIR" ] || TOOLCHAIN_DIR="$(dirname "$LFS")/toolchain"
+  mkdir -p "$TOOLCHAIN_DIR"
+  if [ -n "${MUSL_CC:-}" ]; then
+    CC_REAL="$MUSL_CC"
+  elif [ "$host" = "aarch64" ] || [ "$host" = "arm64" ]; then
+    # Native aarch64: host gcc + musl's own musl-gcc wrapper, built once.
+    if [ ! -x "$TOOLCHAIN_DIR/musl/bin/musl-gcc" ]; then
+      echo "Building musl-gcc wrapper from musl 1.2.6 (native aarch64)..."
+      unpack musl
+      ./configure --prefix="$TOOLCHAIN_DIR/musl" --syslibdir="$TOOLCHAIN_DIR/musl/lib" --disable-static
+      make
+      make install
+      cleanup_build musl
+    fi
+    CC_REAL="$TOOLCHAIN_DIR/musl/bin/musl-gcc"
+  else
+    # Other host (e.g. x86_64): prebuilt aarch64-linux-musl cross toolchain.
+    tc="$TOOLCHAIN_DIR/aarch64-linux-musl-cross"
+    if [ ! -x "$tc/bin/aarch64-linux-musl-gcc" ]; then
+      echo "Downloading aarch64-linux-musl cross toolchain from $MUSL_CC_URL ..."
+      curl -fL --retry 3 -o "$TOOLCHAIN_DIR/cross.tgz.part" "$MUSL_CC_URL"
+      mv "$TOOLCHAIN_DIR/cross.tgz.part" "$TOOLCHAIN_DIR/cross.tgz"
+      tar -xzf "$TOOLCHAIN_DIR/cross.tgz" -C "$TOOLCHAIN_DIR"
+      rm -f "$TOOLCHAIN_DIR/cross.tgz"
+    fi
+    CC_REAL="$tc/bin/aarch64-linux-musl-gcc"
+    # musl's own build calls aarch64-linux-musl-ar etc. by name.
+    export PATH="$tc/bin:$PATH"
+  fi
+  [ -x "$CC_REAL" ] || command -v "$CC_REAL" >/dev/null 2>&1 || { echo "musl compiler not found: $CC_REAL"; exit 1; }
+  echo "musl compiler: $CC_REAL"
+  "$CC_REAL" -dumpmachine
+}
+
 s_toolwrap() {
   mkdir -p "$TOOLS" "$LFS/usr/lib"
+  local cc="gcc" sysroot_flag="--sysroot=$LFS"
+  if [ "$NATIVE" = "1" ]; then
+    setup_native_cc
+    cc="$CC_REAL"
+    # musl-gcc on a native aarch64 glibc host already injects musl headers and
+    # start files through its specs; --sysroot would redirect those paths.
+    case "$CC_REAL" in *musl-gcc) sysroot_flag="" ;; esac
+  fi
   cat > "$TOOLS/lfs-cc" <<W
 #!/bin/sh
-case " \$* " in *" -E "*|*" -c "*|*" -S "*|*" -M "*) exec gcc --sysroot=$LFS "\$@";; esac
-exec gcc --sysroot=$LFS -B$LFS/usr/lib -L$LFS/usr/lib -static-libgcc -Wl,-rpath-link,$LFS/usr/lib "\$@"
+case " \$* " in *" -E "*|*" -c "*|*" -S "*|*" -M "*) exec $cc $sysroot_flag -isystem $LFS/usr/include "\$@";; esac
+exec $cc $sysroot_flag -isystem $LFS/usr/include -B$LFS/usr/lib -L$LFS/usr/lib -static-libgcc -Wl,-rpath-link,$LFS/usr/lib "\$@"
 W
   chmod 755 "$TOOLS/lfs-cc"
   # Alpine gcc specs mention -lssp_nonshared; musl already has the protector.
@@ -278,16 +359,29 @@ s_headers() {
 
 s_musl() {
   use_sysroot
+  # 03-toolwrap may have been skipped on resume; make sure the cross tools are on PATH.
+  if [ "$NATIVE" = "1" ] && [ -d "$TOOLCHAIN_DIR/aarch64-linux-musl-cross/bin" ]; then
+    export PATH="$TOOLCHAIN_DIR/aarch64-linux-musl-cross/bin:$PATH"
+  fi
   unpack musl
-  ./configure --prefix=/usr --syslibdir=/usr/lib --disable-static CC=gcc
-  make
-  make DESTDIR="$LFS" install
+  local muslcc="gcc"
+  if [ "$NATIVE" = "1" ]; then
+    muslcc="$TOOLS/lfs-cc"
+  fi
+  ./configure --prefix=/usr --syslibdir=/usr/lib --disable-static CC="$muslcc" "${cfg_host[@]}"
+  make CC="$muslcc"
+  make CC="$muslcc" DESTDIR="$LFS" install
   ln -sfv ../lib/libc.so "$LFS/usr/bin/ldd"
   printf '/usr/lib\n/usr/local/lib\n' > "$LFS/etc/ld-musl-aarch64.path"
   mkdir -p "$LFS/tmp"
   echo 'int main(){return 0;}' | "$TOOLS/lfs-cc" -x c - -o "$LFS/tmp/sanity" -Wl,-t > "$LFS/tmp/sanity.log" 2>&1
-  grep -q "^$LFS/.*crt1\.o" "$LFS/tmp/sanity.log"
-  grep -q "^$LFS/.*libc\.so" "$LFS/tmp/sanity.log"
+  if [ "$NATIVE" = "1" ]; then
+    # Native compilers may take crt/libc from the musl toolchain; the loader decides.
+    grep -q 'musl' "$LFS/tmp/sanity.log"
+  else
+    grep -q "^$LFS/.*crt1\.o" "$LFS/tmp/sanity.log"
+    grep -q "^$LFS/.*libc\.so" "$LFS/tmp/sanity.log"
+  fi
   readelf -l "$LFS/tmp/sanity" | grep -q 'ld-musl-aarch64.so.1'
   rm -f "$LFS/tmp/sanity" "$LFS/tmp/sanity.log"
   cleanup_build musl
@@ -310,7 +404,7 @@ s_busybox() {
 s_dropbear() {
   use_sysroot
   unpack dropbear
-  ./configure --prefix=/usr --disable-zlib --disable-lastlog --disable-utmp \
+  ./configure "${cfg_host[@]}" --prefix=/usr --disable-zlib --disable-lastlog --disable-utmp \
     --disable-utmpx --disable-wtmp --disable-wtmpx --disable-loginfunc \
     --disable-pututline --disable-pututxline
   make PROGRAMS="dropbear dropbearkey dbclient scp"
@@ -321,7 +415,7 @@ s_dropbear() {
 s_bash() {
   use_sysroot
   unpack bash
-  ./configure --prefix=/usr --without-bash-malloc --disable-nls
+  ./configure "${cfg_host[@]}" --prefix=/usr --without-bash-malloc --disable-nls
   make
   make DESTDIR="$LFS" install
   ln -sfv bash "$LFS/usr/bin/sh"
@@ -332,7 +426,7 @@ dest_std() {
   local pkg="$1"; shift
   use_sysroot
   unpack "$pkg"
-  ./configure --prefix=/usr --disable-nls "$@"
+  ./configure "${cfg_host[@]}" --prefix=/usr --disable-nls "$@"
   make
   make DESTDIR="$LFS" install
   cleanup_build "$pkg"
@@ -345,7 +439,7 @@ s_openssl() {
   unpack openssl
   ./Configure linux-aarch64 --prefix=/usr --openssldir=/etc/ssl --libdir=lib no-tests no-docs shared zlib
   make
-  make install_sw install_ssldirs
+  make DESTDIR="$LFS" install_sw install_ssldirs
   cleanup_build openssl
 }
 
@@ -375,7 +469,7 @@ s_git() {
 s_ncurses() {
   use_sysroot
   unpack ncurses
-  ./configure --prefix=/usr --with-shared --without-debug --without-ada \
+  ./configure "${cfg_host[@]}" --prefix=/usr --with-shared --without-debug --without-ada \
     --disable-stripping --enable-widec --without-normal
   make
   make DESTDIR="$LFS" install
@@ -435,7 +529,9 @@ s_config() {
   local rootpw
   rootpw="$(openssl passwd -6 musl)"
 
-  printf '/dev/vda1 / ext4 defaults 1 1\n' > "$LFS/etc/fstab"
+  local rootdev="/dev/vda1"
+  [ "$NATIVE" = "1" ] && rootdev="/dev/vda"
+  printf '%s / ext4 defaults 1 1\n' "$rootdev" > "$LFS/etc/fstab"
   printf '127.0.0.1 localhost %s\n::1 localhost\n' "$TARGET_HOSTNAME" > "$LFS/etc/hosts"
   printf '%s\n' "$TARGET_HOSTNAME" > "$LFS/etc/hostname"
   printf 'nameserver 1.1.1.1\n' > "$LFS/etc/resolv.conf"
@@ -519,6 +615,9 @@ fi
 ip link set lo up 2>/dev/null || true
 for n in eth0 enp0s1 ens1; do
   if [ -d "/sys/class/net/$n" ]; then
+    # The link must be up first, otherwise udhcpc fails with "Network is down"
+    # and never backgrounds, which blocks init and the login prompt.
+    ip link set "$n" up 2>/dev/null || true
     udhcpc -b -i "$n" -s /etc/udhcpc/default.script >/dev/null 2>&1 || true
     break
   fi
@@ -540,8 +639,13 @@ EOF
 }
 
 s_kernel() {
+  local kcross=()
+  if [ "$NATIVE" = "1" ] && [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ]; then
+    kcross=(CROSS_COMPILE="${KERNEL_CROSS_COMPILE:-aarch64-linux-musl-}")
+    export PATH="$TOOLCHAIN_DIR/aarch64-linux-musl-cross/bin:$PATH"
+  fi
   unpack linux
-  make ARCH=arm64 tinyconfig
+  make ARCH=arm64 "${kcross[@]}" tinyconfig
   ./scripts/config --disable LOCALVERSION_AUTO --set-str LOCALVERSION "$KERNEL_LOCALVERSION"
   local opt
   for opt in \
@@ -564,12 +668,12 @@ s_kernel() {
     ./scripts/config --enable "$opt"
   done
   ./scripts/config --disable MODULES --disable DEBUG_INFO --disable DEBUG_KERNEL
-  make ARCH=arm64 olddefconfig
+  make ARCH=arm64 "${kcross[@]}" olddefconfig
   # Record what actually stuck, so a missing symbol is visible in the log.
   for o in CONFIG_VIRTIO_BLK CONFIG_VIRTIO_NET CONFIG_VIRTIO_PCI CONFIG_EXT4_FS CONFIG_SERIAL_AMBA_PL011 CONFIG_DEVTMPFS CONFIG_ARM_PSCI_FW CONFIG_RTC_DRV_PL031; do
     grep -q "^$o=y" .config || { echo "kernel config missing $o"; exit 1; }
   done
-  make ARCH=arm64 Image
+  make ARCH=arm64 "${kcross[@]}" Image
   mkdir -p "$LFS/boot"
   cp -v arch/arm64/boot/Image "$LFS/boot/Image"
   cp -v .config "$LFS/boot/config-${KERNEL_VER}"
@@ -578,14 +682,19 @@ s_kernel() {
 
 s_strip() {
   [ "$STRIP_FINAL" = "1" ] || return 0
-  find "$LFS/usr/lib" -type f -name '*.so*' -exec strip --strip-unneeded {} + 2>/dev/null || true
-  find "$LFS/usr/bin" "$LFS/usr/sbin" "$LFS/bin" "$LFS/sbin" -type f -exec strip --strip-all {} + 2>/dev/null || true
+  local st="strip"
+  if [ "$NATIVE" = "1" ] && [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ]; then
+    st="$TOOLCHAIN_DIR/aarch64-linux-musl-cross/bin/aarch64-linux-musl-strip"
+  fi
+  find "$LFS/usr/lib" -type f -name '*.so*' -exec "$st" --strip-unneeded {} + 2>/dev/null || true
+  find "$LFS/usr/bin" "$LFS/usr/sbin" "$LFS/bin" "$LFS/sbin" -type f -exec "$st" --strip-all {} + 2>/dev/null || true
   rm -rf "${BUILDROOT:?}"
 }
 
 s_check() {
   readelf -l "$LFS/bin/busybox" | grep -q 'ld-musl-aarch64.so.1'
-  [ -e "$LFS/lib/ld-musl-aarch64.so.1" ] || [ -e "$LFS/usr/lib/ld-musl-aarch64.so.1" ]
+  # ld-musl is an absolute symlink to /usr/lib/libc.so; test the link itself.
+  [ -L "$LFS/usr/lib/ld-musl-aarch64.so.1" ] || [ -e "$LFS/usr/lib/ld-musl-aarch64.so.1" ]
   [ -f "$LFS/boot/Image" ]
   [ -x "$LFS/usr/sbin/dropbear" ] || [ -x "$LFS/sbin/dropbear" ] || [ -x "$LFS/usr/bin/dropbear" ]
   echo "musl loader, busybox, dropbear and /boot/Image are present"

@@ -553,19 +553,252 @@ Environment / $WORK_DIR/config.env overrides:
 EOF
 }
 
+
+# ---------------------------------------------------------------- native build
+# Default flow: build on the host (no build VM), then QEMU only boots the result.
+NATIVE_DIR="$WORK_DIR/native"
+SYSROOT="$NATIVE_DIR/sysroot"
+NATIVE_STATE="$NATIVE_DIR/sources/.state"
+IMAGE="$WORK_DIR/musl-blfs.img"
+NATIVE_KERNEL="$WORK_DIR/boot/Image"
+
+stop_old_vm_if_running() {
+  if vm_running; then
+    local pid cmd
+    pid="$(cat "$PID_FILE")"
+    cmd="$(tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null || true)"
+    if [[ "$cmd" == *qemu-system-aarch64* ]]; then
+      log "Old Alpine build VM is running (PID $pid). Stopping it gracefully; its disks are kept."
+      cmd_stop
+    else
+      warn "PID file $PID_FILE points to PID $pid, which is not qemu. Leaving it alone."
+    fi
+  fi
+}
+
+need_tools() {
+  local c missing=()
+  for c in gcc make curl tar xz bzip2 bc flex bison perl openssl patch; do
+    command -v "$c" >/dev/null 2>&1 || missing+=("$c")
+  done
+  if ! command -v mkfs.ext4 >/dev/null 2>&1 && [ ! -x /sbin/mkfs.ext4 ] && [ ! -x /usr/sbin/mkfs.ext4 ]; then
+    missing+=(mkfs.ext4)
+  fi
+  command -v qemu-system-aarch64 >/dev/null 2>&1 || missing+=(qemu-system-aarch64)
+  if [ "${#missing[@]}" -gt 0 ]; then
+    die "Missing tools: ${missing[*]}. Run 'musl-blfs-vm deps'."
+  fi
+}
+
+cmd_deps_native() {
+  if command -v pacman >/dev/null 2>&1; then
+    # base-devel covers gcc, make, binutils, patch, etc. No UEFI firmware needed:
+    # the finished system boots with -kernel.
+    local pkgs=(base-devel bc flex bison cpio perl openssl curl xz bzip2 e2fsprogs fakeroot rsync qemu-system-aarch64 openssh)
+    log "Installing Arch packages: ${pkgs[*]}"
+    sudo pacman -S --needed "${pkgs[@]}"
+  else
+    warn "pacman not found; checking that the build tools are already installed."
+  fi
+  export PATH="$PATH:/usr/sbin:/sbin"
+  need_tools
+  log "Dependencies ready."
+}
+
+ensure_key() {
+  mkdir -p "$WORK_DIR"
+  if [ ! -f "$SSH_KEY" ]; then
+    ssh-keygen -t ed25519 -N "" -C "musl-blfs" -f "$SSH_KEY" >/dev/null
+  fi
+}
+
+native_build() {
+  export PATH="$PATH:/usr/sbin:/sbin"
+  need_tools
+  [ -f "$BUILD_SCRIPT" ] || die "Missing build script: $BUILD_SCRIPT"
+  [ -f "$BLFS_CONF" ] || die "Missing config: $BLFS_CONF"
+  mkdir -p "$NATIVE_DIR" "$SYSROOT"
+  ensure_key
+  cp "${SSH_KEY}.pub" "$NATIVE_DIR/authorized_keys"
+  # The build script looks for authorized_keys next to itself; give it a private copy dir.
+  mkdir -p "$NATIVE_DIR/scripts"
+  cp "$BUILD_SCRIPT" "$NATIVE_DIR/scripts/build-musl-blfs.sh"
+  cp "${SSH_KEY}.pub" "$NATIVE_DIR/scripts/authorized_keys"
+  local host
+  host="$(uname -m)"
+  log "Native build on $host (JOBS=$BUILD_JOBS of $HOST_NPROC cores). Sysroot: $SYSROOT"
+  NATIVE=1 LFS="$SYSROOT" SRC_DIR="$NATIVE_DIR/sources" TOOLCHAIN_DIR="$NATIVE_DIR/toolchain" \
+    BLFS_CONF="$BLFS_CONF" JOBS="$BUILD_JOBS" \
+    bash "$NATIVE_DIR/scripts/build-musl-blfs.sh" "$@"
+}
+
+make_image() {
+  export PATH="$PATH:/usr/sbin:/sbin"
+  [ -f "$SYSROOT/boot/Image" ] || die "No kernel in $SYSROOT/boot. Run 'musl-blfs-vm build' first."
+  local mkfs size_kb size_mb
+  mkfs="$(command -v mkfs.ext4 || true)"
+  [ -n "$mkfs" ] || mkfs=/sbin/mkfs.ext4
+  size_kb="$(du -sk "$SYSROOT" | awk '{print $1}')"
+  size_mb=$(( size_kb / 1024 + size_kb / 10240 + 64 ))
+  log "Creating ext4 image $IMAGE (${size_mb} MiB) without root..."
+  rm -f "${IMAGE}.tmp"
+  truncate -s "${size_mb}M" "${IMAGE}.tmp"
+  if command -v fakeroot >/dev/null 2>&1; then
+    fakeroot -- sh -c 'chown -R 0:0 "$1" && "$2" -q -F -L musl-blfs -d "$1" "$3"' _ "$SYSROOT" "$mkfs" "${IMAGE}.tmp"
+  else
+    warn "fakeroot not installed; files in the image will be owned by uid $(id -u). Root can still read them."
+    "$mkfs" -q -F -L musl-blfs -d "$SYSROOT" "${IMAGE}.tmp"
+  fi
+  mv "${IMAGE}.tmp" "$IMAGE"
+  mkdir -p "$(dirname "$NATIVE_KERNEL")"
+  cp "$SYSROOT/boot/Image" "$NATIVE_KERNEL"
+  log "Image ready: $IMAGE ($(du -h "$IMAGE" | awk '{print $1}')), kernel: $NATIVE_KERNEL"
+}
+
+cmd_native_build() {
+  native_build "$@"
+  if [ -f "$SYSROOT/sources/.state" ] || [ -f "$NATIVE_STATE" ]; then :; fi
+  if [ -f "$NATIVE_DIR/sources/.state" ] && grep -qx 99-check "$NATIVE_DIR/sources/.state"; then
+    make_image
+  fi
+}
+
+cmd_native_all() {
+  stop_old_vm_if_running
+  cmd_deps_native
+  cmd_native_build "$@"
+  log "Build finished. Boot it with: musl-blfs-vm run"
+}
+
+cmd_native_status() {
+  local host
+  host="$(uname -m)"
+  echo "Mode:         native build (QEMU only boots the result)"
+  echo "Host arch:    $host"
+  echo "Work dir:     $WORK_DIR"
+  echo "Jobs:         $BUILD_JOBS (host nproc=$HOST_NPROC)"
+  if [ -f "$NATIVE_DIR/sources/.state" ]; then
+    echo "Checkpoints:  $(wc -l < "$NATIVE_DIR/sources/.state") steps (last: $(tail -n1 "$NATIVE_DIR/sources/.state"))"
+  else
+    echo "Checkpoints:  none yet"
+  fi
+  if [ -f "$IMAGE" ]; then
+    echo "Image:        $IMAGE ($(du -h "$IMAGE" | awk '{print $1}'))"
+  else
+    echo "Image:        not built yet"
+  fi
+  if [ -f "$TARGET_DISK" ]; then
+    echo "Old VM disk:  $TARGET_DISK (kept)"
+  fi
+  if vm_running; then
+    echo "Old build VM: RUNNING (PID $(cat "$PID_FILE"))"
+  else
+    echo "Old build VM: stopped"
+  fi
+}
+
+cmd_run_native() {
+  local accel cpu_arg accel_arg
+  accel="$(detect_accel)"
+  if [ "$accel" = "kvm" ]; then
+    accel_arg="kvm"; cpu_arg="host"
+  else
+    accel_arg="tcg,thread=multi"; cpu_arg="${TCG_CPU:-max,pauth-impdef=on}"
+  fi
+  log "Booting musl BLFS ($accel, $VM_CPUS vCPU, ${VM_RAM}M RAM, SSH 127.0.0.1:$RUN_SSH_PORT)..."
+  log "Login: root / musl. Quit the serial console with: Ctrl-A then X"
+  exec qemu-system-aarch64 \
+    -name musl-blfs \
+    -machine virt \
+    -accel "$accel_arg" \
+    -cpu "$cpu_arg" \
+    -smp "$VM_CPUS" \
+    -m "$VM_RAM" \
+    -kernel "$NATIVE_KERNEL" \
+    -append "root=/dev/vda rw console=ttyAMA0 init=/sbin/init" \
+    -nographic \
+    -device virtio-rng-pci \
+    -drive "if=virtio,file=$IMAGE,format=raw,cache=unsafe" \
+    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${RUN_SSH_PORT}-:22" \
+    -device virtio-net-pci,netdev=net0
+}
+
+cmd_help() {
+  cat <<EOF
+musl-blfs-vm — build a minimal musl LFS system natively, boot it in QEMU (aarch64)
+
+Usage: musl-blfs-vm <command> [args...]
+
+Default (native, no build VM):
+  all             deps + checkpointed native build + ext4 image (stops an old build VM first)
+  deps            Install build tools with pacman (base-devel, bc, flex, bison, e2fsprogs, qemu-system-aarch64, ...)
+  build|resume    Native checkpointed build into the sysroot, then make the image. --until <step> stops after a step
+  image           Recreate the ext4 image from the sysroot (no root needed)
+  run             Boot the finished system: qemu-system-aarch64 -M virt -kernel, serial on stdio, SSH on 127.0.0.1:2223
+  status          Show native build checkpoints, image, and old VM state
+  stop            Stop the old Alpine build VM if it is running
+  clean           Delete the native sysroot, sources and image (asks first). Never touches old VM disks
+
+Old VM build flow (slow under TCG), kept for reference:
+  vm <command>    init, start, build, extract-kernel, stop, status, ssh, console, logs, run, all
+
+Environment / $WORK_DIR/config.env overrides:
+  BUILD_JOBS      parallel jobs (default: half of host nproc = $HALF_NPROC)
+  VM_CPUS         vCPUs when booting (default: half of host nproc = $HALF_NPROC)
+  VM_RAM          RAM in MiB when booting (default: 2048)
+  RUN_SSH_PORT    SSH port on 127.0.0.1 for the booted system (default: 2223)
+  MUSL_CC         musl compiler to use instead of the auto-detected one
+  FORCE_TCG=1     Force TCG even if /dev/kvm is present
+EOF
+}
+
+cmd_clean() {
+  local ans
+  printf 'Delete %s and %s? Old VM disks are kept. [y/N] ' "$NATIVE_DIR" "$IMAGE"
+  read -r ans || ans=n
+  case "$ans" in
+    y|Y|yes) rm -rf "$NATIVE_DIR" "$IMAGE" "$NATIVE_KERNEL"; log "Native build removed." ;;
+    *) log "Nothing deleted." ;;
+  esac
+}
+
+# vm <subcommand>: the old Alpine build-VM flow.
+if [ "${1:-}" = "vm" ]; then
+  shift
+  set -- "vm-${1:-help}" "${@:2}"
+fi
+
 case "${1:-help}" in
-  all)            shift; cmd_all "$@" ;;
-  deps)           shift; cmd_deps "$@" ;;
-  init)           shift; cmd_init "$@" ;;
-  start)          shift; cmd_start "$@" ;;
+  all)            shift; cmd_native_all "$@" ;;
+  deps)           shift; cmd_deps_native "$@" ;;
+  build|resume)   shift; cmd_native_build "$@" ;;
+  image)          shift; make_image ;;
+  status)         shift; cmd_native_status "$@" ;;
   stop)           shift; cmd_stop "$@" ;;
-  status)         shift; cmd_status "$@" ;;
-  ssh)            shift; cmd_ssh "$@" ;;
-  console)        shift; cmd_console "$@" ;;
-  build|resume)   shift; cmd_build "$@" ;;
-  logs)           shift; cmd_logs "$@" ;;
-  extract-kernel) shift; cmd_extract_kernel "$@" ;;
-  run)            shift; cmd_run "$@" ;;
+  clean)          shift; cmd_clean "$@" ;;
+  run)
+    shift
+    if [ -f "$IMAGE" ] && [ -f "$NATIVE_KERNEL" ]; then
+      cmd_run_native "$@"
+    elif [ -f "$TARGET_DISK" ] && [ -f "$KERNEL_IMG" ]; then
+      cmd_run "$@"
+    else
+      die "Nothing built yet. Run 'musl-blfs-vm all' first."
+    fi
+    ;;
+  vm-all)            shift; cmd_all "$@" ;;
+  vm-deps)           shift; cmd_deps "$@" ;;
+  vm-init)           shift; cmd_init "$@" ;;
+  vm-start)          shift; cmd_start "$@" ;;
+  vm-stop)           shift; cmd_stop "$@" ;;
+  vm-status)         shift; cmd_status "$@" ;;
+  vm-ssh)            shift; cmd_ssh "$@" ;;
+  vm-console)        shift; cmd_console "$@" ;;
+  vm-build|vm-resume) shift; cmd_build "$@" ;;
+  vm-logs)           shift; cmd_logs "$@" ;;
+  vm-extract-kernel) shift; cmd_extract_kernel "$@" ;;
+  vm-run)            shift; cmd_run "$@" ;;
+  vm-help)           echo "musl-blfs-vm vm {init|start|build|extract-kernel|stop|status|ssh|console|logs|run|all}" ;;
   help|-h|--help) cmd_help ;;
   *)              die "Unknown command: $1 (run 'musl-blfs-vm help')" ;;
 esac
