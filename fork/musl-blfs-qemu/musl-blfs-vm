@@ -92,7 +92,12 @@ ssh_opts() {
     -o StrictHostKeyChecking=no \
     -o UserKnownHostsFile=/dev/null \
     -o LogLevel=ERROR \
-    -o ConnectTimeout=5 \
+    -o ConnectTimeout="${SSH_CONNECT_TIMEOUT:-120}" \
+    -o ServerAliveInterval=30 \
+    -o ServerAliveCountMax=10 \
+    -o ControlMaster=auto \
+    -o ControlPath="$WORK_DIR/ssh-%C" \
+    -o ControlPersist=15m \
     -o BatchMode=yes
 }
 
@@ -542,6 +547,7 @@ Environment / $WORK_DIR/config.env overrides:
   BLFS_DISK_SIZE  Target musl BLFS qcow2 size (default: 6G)
   SSH_PORT        Build VM SSH port on 127.0.0.1 (default: 2222)
   SSH_WAIT        Seconds to wait for the build VM SSH (default: 3600 on TCG, 600 on KVM)
+  SSH_CONNECT_TIMEOUT  Per-connection SSH timeout in seconds (default: 120; TCG is slow)
   RUN_SSH_PORT    Finished musl BLFS VM SSH port on 127.0.0.1 (default: 2223)
   FORCE_TCG=1     Force TCG even if /dev/kvm is present
 EOF
