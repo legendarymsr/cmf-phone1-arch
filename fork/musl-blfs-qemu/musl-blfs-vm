@@ -1,0 +1,524 @@
+#!/usr/bin/env bash
+# musl-blfs-vm: manage an aarch64 QEMU VM on Arch Linux (CMF Phone 1 / 7.3)
+# to build and boot a musl-based LFS + BLFS system.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)"
+WORK_DIR="${MUSL_BLFS_WORK:-$HOME/.local/state/musl-blfs-qemu}"
+
+# Load optional user overrides without ever overwriting them
+if [ -f "$WORK_DIR/config.env" ]; then
+  # shellcheck disable=SC1091
+  . "$WORK_DIR/config.env"
+fi
+
+# Defaults (override in $WORK_DIR/config.env or environment)
+ALPINE_VER="${ALPINE_VER:-3.25.1}"
+ALPINE_BRANCH="v${ALPINE_VER%.*}"
+ALPINE_IMG_NAME="alpine-${ALPINE_VER}-aarch64-cloudinit-r0.qcow2"
+ALPINE_IMG_URL="${ALPINE_IMG_URL:-https://dl-cdn.alpinelinux.org/alpine/${ALPINE_BRANCH}/releases/cloud/${ALPINE_IMG_NAME}}"
+ALPINE_SHA_URL="${ALPINE_SHA_URL:-${ALPINE_IMG_URL}.sha512}"
+
+HOST_NPROC="$(nproc 2>/dev/null || echo 2)"
+HALF_NPROC=$(( HOST_NPROC / 2 ))
+[ "$HALF_NPROC" -lt 1 ] && HALF_NPROC=1
+
+VM_CPUS="${VM_CPUS:-$HALF_NPROC}"
+BUILD_JOBS="${BUILD_JOBS:-$HALF_NPROC}"
+VM_RAM="${VM_RAM:-2048}"
+HOST_DISK_SIZE="${HOST_DISK_SIZE:-8G}"
+BLFS_DISK_SIZE="${BLFS_DISK_SIZE:-16G}"
+SSH_PORT="${SSH_PORT:-2222}"
+RUN_SSH_PORT="${RUN_SSH_PORT:-2223}"
+UEFI_FW="${UEFI_FW:-}"
+FORCE_TCG="${FORCE_TCG:-0}"
+
+BASE_IMG="$WORK_DIR/images/$ALPINE_IMG_NAME"
+HOST_DISK="$WORK_DIR/build-host.qcow2"
+TARGET_DISK="$WORK_DIR/blfs-target.qcow2"
+SEED_ISO="$WORK_DIR/cidata.iso"
+SSH_KEY="$WORK_DIR/id_ed25519"
+PID_FILE="$WORK_DIR/vm.pid"
+SERIAL_LOG="$WORK_DIR/serial.log"
+MONITOR_SOCK="$WORK_DIR/monitor.sock"
+KERNEL_IMG="$WORK_DIR/boot/Image"
+BLFS_CONF="${BLFS_CONF:-$SCRIPT_DIR/blfs.conf}"
+BUILD_SCRIPT="${BUILD_SCRIPT:-$SCRIPT_DIR/build-musl-blfs.sh}"
+
+log()  { printf '\033[38;2;122;162;247m[musl-blfs-vm]\033[0m %s\n' "$*"; }
+warn() { printf '\033[38;2;224;175;104m[musl-blfs-vm]\033[0m %s\n' "$*" >&2; }
+die()  { printf '\033[38;2;247;118;142m[musl-blfs-vm] ERROR:\033[0m %s\n' "$*" >&2; exit 1; }
+
+find_uefi() {
+  if [ -n "$UEFI_FW" ] && [ -r "$UEFI_FW" ]; then
+    echo "$UEFI_FW"
+    return 0
+  fi
+  local p
+  for p in \
+    /usr/share/edk2/aarch64/QEMU_EFI.fd \
+    /usr/share/edk2-armvirt/aarch64/QEMU_EFI.fd \
+    /usr/share/AAVMF/AAVMF_CODE.fd \
+    /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+    /usr/share/qemu/edk2-aarch64-code.fd; do
+    if [ -r "$p" ]; then
+      echo "$p"
+      return 0
+    fi
+  done
+  die "aarch64 UEFI firmware not found. Run 'musl-blfs-vm deps' (installs edk2-aarch64 on Arch) or set UEFI_FW=..."
+}
+
+detect_accel() {
+  if [ "$FORCE_TCG" != "1" ] && [ "$(uname -m)" = "aarch64" ] && [ -r /dev/kvm ] && [ -w /dev/kvm ]; then
+    echo "kvm"
+  else
+    echo "tcg"
+  fi
+}
+
+vm_running() {
+  [ -f "$PID_FILE" ] || return 1
+  local pid
+  pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+ssh_opts() {
+  printf '%s\n' \
+    -i "$SSH_KEY" \
+    -p "$SSH_PORT" \
+    -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null \
+    -o LogLevel=ERROR \
+    -o ConnectTimeout=5 \
+    -o BatchMode=yes
+}
+
+vm_ssh_raw() {
+  local opts=()
+  while IFS= read -r line; do opts+=("$line"); done < <(ssh_opts)
+  ssh "${opts[@]}" root@127.0.0.1 "$@"
+}
+
+cmd_deps() {
+  if ! command -v pacman >/dev/null 2>&1; then
+    die "pacman not found. Install manually: qemu-system-aarch64, qemu-img, edk2-aarch64/AAVMF, openssh, curl, xorriso (or cdrtools)."
+  fi
+  local pkgs=(qemu-system-aarch64 qemu-img edk2-aarch64 openssh curl libisoburn)
+  log "Installing Arch packages: ${pkgs[*]}"
+  sudo pacman -S --needed "${pkgs[@]}"
+  log "Dependencies ready."
+}
+
+make_seed_iso() {
+  local seed_dir="$WORK_DIR/seed"
+  local pubkey
+  pubkey="$(cat "${SSH_KEY}.pub")"
+  mkdir -p "$seed_dir"
+
+  cat > "$seed_dir/meta-data" <<EOF
+instance-id: musl-blfs-builder-01
+local-hostname: musl-blfs-builder
+EOF
+
+  cat > "$seed_dir/user-data" <<EOF
+#cloud-config
+hostname: musl-blfs-builder
+disable_root: false
+ssh_pwauth: false
+ssh_authorized_keys:
+  - ${pubkey}
+bootcmd:
+  - mkdir -p /root/.ssh
+  - chmod 700 /root/.ssh
+  - printf '%s\n' '${pubkey}' > /root/.ssh/authorized_keys
+  - chmod 600 /root/.ssh/authorized_keys
+  - sed -i 's/^root:![^:]*:/root:*:/' /etc/shadow
+  - sed -i '/^#*PermitRootLogin/d' /etc/ssh/sshd_config
+  - printf '\nPermitRootLogin prohibit-password\nPasswordAuthentication no\n' >> /etc/ssh/sshd_config
+runcmd:
+  - rc-service sshd restart || /etc/init.d/sshd restart || true
+EOF
+
+  if command -v xorriso >/dev/null 2>&1; then
+    xorriso -as mkisofs -quiet -output "$SEED_ISO" -volid cidata -joliet -rock "$seed_dir"
+  elif command -v genisoimage >/dev/null 2>&1; then
+    genisoimage -quiet -output "$SEED_ISO" -V cidata -J -r "$seed_dir"
+  elif command -v mkisofs >/dev/null 2>&1; then
+    mkisofs -quiet -output "$SEED_ISO" -V cidata -J -r "$seed_dir"
+  else
+    die "No ISO tool found (xorriso, genisoimage, or mkisofs). Run 'musl-blfs-vm deps' to install libisoburn."
+  fi
+}
+
+cmd_init() {
+  for c in qemu-system-aarch64 qemu-img curl ssh-keygen; do
+    command -v "$c" >/dev/null 2>&1 || die "Missing required tool: $c (run 'musl-blfs-vm deps')"
+  done
+  find_uefi >/dev/null
+  mkdir -p "$WORK_DIR/images" "$WORK_DIR/boot"
+
+  if [ ! -f "$BASE_IMG" ]; then
+    log "Downloading Alpine $ALPINE_VER aarch64 cloud image..."
+    curl -fSL --progress-bar "$ALPINE_IMG_URL" -o "${BASE_IMG}.part"
+    if curl -fsSL "$ALPINE_SHA_URL" -o "${BASE_IMG}.sha512"; then
+      log "Verifying SHA-512 checksum..."
+      local expected actual
+      expected="$(awk '{print $1}' "${BASE_IMG}.sha512")"
+      actual="$(sha512sum "${BASE_IMG}.part" | awk '{print $1}')"
+      if [ "$expected" != "$actual" ]; then
+        rm -f "${BASE_IMG}.part"
+        die "SHA-512 mismatch for $ALPINE_IMG_NAME"
+      fi
+    else
+      warn "Could not fetch SHA-512 file; continuing without checksum verification."
+    fi
+    mv "${BASE_IMG}.part" "$BASE_IMG"
+  else
+    log "Using cached base image: $BASE_IMG"
+  fi
+
+  if [ ! -f "$SSH_KEY" ]; then
+    log "Generating dedicated SSH keypair at $SSH_KEY..."
+    ssh-keygen -t ed25519 -N "" -C "musl-blfs-vm" -f "$SSH_KEY" >/dev/null
+  fi
+
+  if [ ! -f "$HOST_DISK" ]; then
+    log "Creating build-host overlay disk ($HOST_DISK_SIZE)..."
+    qemu-img create -f qcow2 -F qcow2 -b "$BASE_IMG" "$HOST_DISK" "$HOST_DISK_SIZE" >/dev/null
+  else
+    log "Keeping existing build-host disk: $HOST_DISK"
+  fi
+
+  if [ ! -f "$TARGET_DISK" ]; then
+    log "Creating musl BLFS target disk ($BLFS_DISK_SIZE)..."
+    qemu-img create -f qcow2 "$TARGET_DISK" "$BLFS_DISK_SIZE" >/dev/null
+  else
+    log "Keeping existing target disk: $TARGET_DISK"
+  fi
+
+  log "Generating NoCloud seed ISO (cidata)..."
+  make_seed_iso
+
+  local accel
+  accel="$(detect_accel)"
+  log "Initialized in $WORK_DIR"
+  log "Detected acceleration: $accel (vCPUs: $VM_CPUS of $HOST_NPROC, RAM: ${VM_RAM}M, default JOBS: $BUILD_JOBS)"
+  if [ "$accel" = "tcg" ]; then
+    warn "KVM unavailable (/dev/kvm missing or cross-arch). Using TCG emulation — MediaTek phones commonly lack EL2."
+  fi
+}
+
+cmd_start() {
+  if vm_running; then
+    log "Build VM is already running (PID $(cat "$PID_FILE"))."
+    return 0
+  fi
+  [ -f "$HOST_DISK" ] && [ -f "$TARGET_DISK" ] && [ -f "$SEED_ISO" ] || die "Not initialized. Run 'musl-blfs-vm init' first."
+
+  local fw accel cpu_arg accel_arg
+  fw="$(find_uefi)"
+  accel="$(detect_accel)"
+  if [ "$accel" = "kvm" ]; then
+    accel_arg="kvm"
+    cpu_arg="host"
+  else
+    accel_arg="tcg,thread=multi"
+    cpu_arg="cortex-a57"
+  fi
+
+  log "Starting Alpine build VM ($accel, $VM_CPUS vCPU, ${VM_RAM}M RAM, SSH 127.0.0.1:$SSH_PORT)..."
+  rm -f "$MONITOR_SOCK"
+  : > "$SERIAL_LOG"
+
+  qemu-system-aarch64 \
+    -name musl-blfs-builder \
+    -machine virt \
+    -accel "$accel_arg" \
+    -cpu "$cpu_arg" \
+    -smp "$VM_CPUS" \
+    -m "$VM_RAM" \
+    -bios "$fw" \
+    -display none \
+    -serial "file:$SERIAL_LOG" \
+    -monitor "unix:$MONITOR_SOCK,server,nowait" \
+    -pidfile "$PID_FILE" \
+    -daemonize \
+    -device virtio-rng-pci \
+    -drive "if=virtio,file=$HOST_DISK,format=qcow2,cache=writeback" \
+    -drive "if=virtio,file=$TARGET_DISK,format=qcow2,cache=writeback" \
+    -drive "if=virtio,file=$SEED_ISO,format=raw,readonly=on,media=cdrom" \
+    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
+    -device virtio-net-pci,netdev=net0
+
+  log "Waiting for SSH on 127.0.0.1:$SSH_PORT (tail $SERIAL_LOG to watch boot)..."
+  local i=0 max_wait=360
+  while [ "$i" -lt "$max_wait" ]; do
+    if ! vm_running; then
+      die "QEMU exited unexpectedly. Check $SERIAL_LOG"
+    fi
+    if vm_ssh_raw "true" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 3
+    i=$((i + 3))
+    if [ $((i % 30)) -eq 0 ]; then
+      log "Still waiting for SSH (${i}s elapsed)..."
+    fi
+  done
+  if [ "$i" -ge "$max_wait" ]; then
+    die "Timed out waiting for SSH after ${max_wait}s. Check $SERIAL_LOG"
+  fi
+  log "SSH is up."
+
+  if ! vm_ssh_raw "test -f /etc/musl-blfs-provisioned" >/dev/null 2>&1; then
+    log "Provisioning Alpine build toolchain via apk (first boot only)..."
+    vm_ssh_raw '
+      set -eu
+      apk update
+      apk add --no-cache \
+        build-base bash bison flex gawk texinfo perl python3 patch xz zstd \
+        curl wget git bc e2fsprogs parted linux-headers rsync meson ninja \
+        cmake pkgconf openssl-dev elfutils-dev findutils diffutils grep sed \
+        tar gzip bzip2 coreutils util-linux file cpio ncurses-dev libffi-dev \
+        m4 autoconf automake libtool shadow kbd
+      date -u > /etc/musl-blfs-provisioned
+    '
+    log "Build host provisioned and ready."
+  else
+    log "Build host already provisioned and ready."
+  fi
+}
+
+cmd_stop() {
+  if ! vm_running; then
+    log "Build VM is not running."
+    rm -f "$PID_FILE"
+    return 0
+  fi
+  local pid
+  pid="$(cat "$PID_FILE")"
+  log "Shutting down build VM (PID $pid)..."
+  vm_ssh_raw "poweroff" >/dev/null 2>&1 || true
+  local i=0
+  while [ "$i" -lt 30 ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    warn "Graceful shutdown timed out; sending SIGTERM..."
+    kill "$pid" 2>/dev/null || true
+    sleep 3
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PID_FILE" "$MONITOR_SOCK"
+  log "Build VM stopped."
+}
+
+cmd_ssh() {
+  vm_running || die "Build VM is not running. Run 'musl-blfs-vm start' first."
+  if [ "$#" -eq 0 ]; then
+    local opts=()
+    while IFS= read -r line; do opts+=("$line"); done < <(ssh_opts)
+    exec ssh "${opts[@]}" -o BatchMode=no root@127.0.0.1
+  else
+    vm_ssh_raw "$@"
+  fi
+}
+
+cmd_console() {
+  [ -f "$SERIAL_LOG" ] || die "No serial log at $SERIAL_LOG"
+  tail -n 60 -f "$SERIAL_LOG"
+}
+
+sync_build_files() {
+  [ -f "$BUILD_SCRIPT" ] || die "Missing build script: $BUILD_SCRIPT"
+  [ -f "$BLFS_CONF" ] || die "Missing config: $BLFS_CONF"
+  vm_ssh_raw "mkdir -p /root/musl-blfs"
+  vm_ssh_raw "cat > /root/musl-blfs/build-musl-blfs.sh && chmod +x /root/musl-blfs/build-musl-blfs.sh" < "$BUILD_SCRIPT"
+  vm_ssh_raw "cat > /root/musl-blfs/blfs.conf" < "$BLFS_CONF"
+  vm_ssh_raw "cat > /root/musl-blfs/authorized_keys" < "${SSH_KEY}.pub"
+}
+
+cmd_build() {
+  local bg=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --bg) bg=1; shift ;;
+      *) break ;;
+    esac
+  done
+
+  if ! vm_running; then
+    cmd_start
+  fi
+
+  log "Syncing build-musl-blfs.sh and blfs.conf into VM..."
+  sync_build_files
+
+  local env_str="JOBS=$BUILD_JOBS"
+  if [ "$bg" -eq 1 ]; then
+    log "Starting build in background inside VM (JOBS=$BUILD_JOBS). Watch with 'musl-blfs-vm logs'."
+    vm_ssh_raw "nohup env $env_str /root/musl-blfs/build-musl-blfs.sh $* > /root/musl-blfs/build.log 2>&1 < /dev/null &"
+  else
+    log "Starting/resuming musl LFS + BLFS build inside VM (JOBS=$BUILD_JOBS)..."
+    local opts=()
+    while IFS= read -r line; do opts+=("$line"); done < <(ssh_opts)
+    ssh "${opts[@]}" -t root@127.0.0.1 "bash -o pipefail -c 'env $env_str /root/musl-blfs/build-musl-blfs.sh $* 2>&1 | tee -a /root/musl-blfs/build.log'"
+  fi
+}
+
+cmd_logs() {
+  vm_running || die "Build VM is not running."
+  vm_ssh_raw "tail -n 60 -f /root/musl-blfs/build.log"
+}
+
+cmd_status() {
+  local accel
+  accel="$(detect_accel)"
+  echo "Work dir:     $WORK_DIR"
+  echo "Acceleration: $accel (host nproc=$HOST_NPROC, VM vCPUs=$VM_CPUS, RAM=${VM_RAM}M, JOBS=$BUILD_JOBS)"
+  if [ -f "$HOST_DISK" ]; then
+    echo "Host disk:    $HOST_DISK ($(du -h "$HOST_DISK" | awk '{print $1}'))"
+  else
+    echo "Host disk:    not initialized"
+  fi
+  if [ -f "$TARGET_DISK" ]; then
+    echo "Target disk:  $TARGET_DISK ($(du -h "$TARGET_DISK" | awk '{print $1}'))"
+  else
+    echo "Target disk:  not initialized"
+  fi
+  if [ -f "$KERNEL_IMG" ]; then
+    echo "Kernel Image: $KERNEL_IMG ($(du -h "$KERNEL_IMG" | awk '{print $1}'))"
+  else
+    echo "Kernel Image: not extracted yet"
+  fi
+  if vm_running; then
+    echo "Build VM:     RUNNING (PID $(cat "$PID_FILE"), SSH 127.0.0.1:$SSH_PORT)"
+    vm_ssh_raw '
+      if [ -f /mnt/lfs/sources/.state ]; then
+        done_cnt=$(wc -l < /mnt/lfs/sources/.state)
+        last_step=$(tail -n1 /mnt/lfs/sources/.state)
+        echo "Checkpoints:  ${done_cnt} steps completed (last: ${last_step})"
+      elif [ -b /dev/vdb1 ]; then
+        mkdir -p /mnt/lfs
+        mountpoint -q /mnt/lfs || mount /dev/vdb1 /mnt/lfs 2>/dev/null || true
+        if [ -f /mnt/lfs/sources/.state ]; then
+          done_cnt=$(wc -l < /mnt/lfs/sources/.state)
+          last_step=$(tail -n1 /mnt/lfs/sources/.state)
+          echo "Checkpoints:  ${done_cnt} steps completed (last: ${last_step})"
+        else
+          echo "Checkpoints:  none yet"
+        fi
+      else
+        echo "Checkpoints:  none yet"
+      fi
+      if pgrep -f '[b]uild-musl-blfs.sh' >/dev/null 2>&1; then
+        echo "Build proc:   ACTIVE"
+      else
+        echo "Build proc:   idle"
+      fi
+    ' 2>/dev/null || echo "Checkpoints:  (SSH not ready yet)"
+  else
+    echo "Build VM:     STOPPED"
+  fi
+}
+
+cmd_extract_kernel() {
+  if ! vm_running; then
+    cmd_start
+  fi
+  mkdir -p "$(dirname "$KERNEL_IMG")"
+  log "Extracting /mnt/lfs/boot/Image from target disk..."
+  vm_ssh_raw '
+    mkdir -p /mnt/lfs
+    mountpoint -q /mnt/lfs || mount /dev/vdb1 /mnt/lfs
+    test -f /mnt/lfs/boot/Image
+    cat /mnt/lfs/boot/Image
+  ' > "${KERNEL_IMG}.tmp"
+  mv "${KERNEL_IMG}.tmp" "$KERNEL_IMG"
+  log "Saved kernel Image to $KERNEL_IMG ($(du -h "$KERNEL_IMG" | awk '{print $1}'))"
+}
+
+cmd_run() {
+  if vm_running; then
+    die "Build VM is currently running and holds $TARGET_DISK. Run 'musl-blfs-vm stop' first."
+  fi
+  [ -f "$TARGET_DISK" ] || die "Target disk not found: $TARGET_DISK"
+  [ -f "$KERNEL_IMG" ] || die "Kernel Image not found at $KERNEL_IMG. Run 'musl-blfs-vm extract-kernel' first."
+
+  local accel cpu_arg accel_arg
+  accel="$(detect_accel)"
+  if [ "$accel" = "kvm" ]; then
+    accel_arg="kvm"
+    cpu_arg="host"
+  else
+    accel_arg="tcg,thread=multi"
+    cpu_arg="cortex-a57"
+  fi
+
+  log "Booting musl BLFS VM ($accel, $VM_CPUS vCPU, ${VM_RAM}M RAM, SSH 127.0.0.1:$RUN_SSH_PORT)..."
+  log "Detach/quit QEMU serial console with: Ctrl-A then X"
+  exec qemu-system-aarch64 \
+    -name musl-blfs \
+    -machine virt \
+    -accel "$accel_arg" \
+    -cpu "$cpu_arg" \
+    -smp "$VM_CPUS" \
+    -m "$VM_RAM" \
+    -kernel "$KERNEL_IMG" \
+    -append "root=/dev/vda1 rw console=ttyAMA0 init=/sbin/init" \
+    -nographic \
+    -device virtio-rng-pci \
+    -drive "if=virtio,file=$TARGET_DISK,format=qcow2,cache=writeback" \
+    -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${RUN_SSH_PORT}-:22" \
+    -device virtio-net-pci,netdev=net0
+}
+
+cmd_help() {
+  cat <<EOF
+musl-blfs-vm — Build and boot a musl LFS + BLFS system in QEMU on Arch (aarch64)
+
+Usage: musl-blfs-vm <command> [args...]
+
+Commands:
+  deps            Install required Arch packages via pacman (qemu-system-aarch64, edk2-aarch64, ...)
+  init            Download Alpine aarch64 cloud image, create disks & NoCloud seed ISO
+  start           Boot the Alpine build VM and wait for SSH + unattended provisioning
+  stop            Cleanly shut down the build VM
+  status          Show VM state, acceleration (KVM/TCG), disk sizes, and build checkpoints
+  ssh [cmd...]    Open an SSH shell into the build VM (or run a command)
+  console         Tail the build VM serial console log
+  build [--bg]    Sync scripts/config and start the checkpointed musl LFS + BLFS build
+  resume [--bg]   Alias for build (skips all completed checkpoints automatically)
+  logs            Tail the live build log inside the VM
+  extract-kernel  Copy the built aarch64 /boot/Image from the target disk to the host
+  run             Direct-boot the finished musl BLFS system in QEMU (-kernel)
+
+Environment / $WORK_DIR/config.env overrides:
+  VM_CPUS         vCPUs (default: half of host nproc = $HALF_NPROC)
+  BUILD_JOBS      make -j inside VM (default: half of host nproc = $HALF_NPROC)
+  VM_RAM          RAM in MiB (default: 2048)
+  BLFS_DISK_SIZE  Target musl BLFS qcow2 size (default: 16G)
+  SSH_PORT        Build VM SSH port on 127.0.0.1 (default: 2222)
+  RUN_SSH_PORT    Finished musl BLFS VM SSH port on 127.0.0.1 (default: 2223)
+  FORCE_TCG=1     Force TCG even if /dev/kvm is present
+EOF
+}
+
+case "${1:-help}" in
+  deps)           shift; cmd_deps "$@" ;;
+  init)           shift; cmd_init "$@" ;;
+  start)          shift; cmd_start "$@" ;;
+  stop)           shift; cmd_stop "$@" ;;
+  status)         shift; cmd_status "$@" ;;
+  ssh)            shift; cmd_ssh "$@" ;;
+  console)        shift; cmd_console "$@" ;;
+  build|resume)   shift; cmd_build "$@" ;;
+  logs)           shift; cmd_logs "$@" ;;
+  extract-kernel) shift; cmd_extract_kernel "$@" ;;
+  run)            shift; cmd_run "$@" ;;
+  help|-h|--help) cmd_help ;;
+  *)              die "Unknown command: $1 (run 'musl-blfs-vm help')" ;;
+esac
