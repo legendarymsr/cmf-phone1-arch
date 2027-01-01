@@ -241,9 +241,8 @@ cmd_init() {
 
 cmd_start() {
   if vm_running; then
-    log "Build VM is already running (PID $(cat "$PID_FILE"))."
-    return 0
-  fi
+    log "Build VM is already running (PID $(cat "$PID_FILE")). Waiting for it / finishing setup..."
+  else
   [ -f "$HOST_DISK" ] && [ -f "$TARGET_DISK" ] && [ -f "$SEED_ISO" ] || die "Not initialized. Run 'musl-blfs-vm init' first."
 
   local fw accel cpu_arg accel_arg
@@ -280,9 +279,14 @@ cmd_start() {
     -drive "if=virtio,file=$SEED_ISO,format=raw,readonly=on,media=cdrom" \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${SSH_PORT}-:22" \
     -device virtio-net-pci,netdev=net0
+  fi
 
-  log "Waiting for SSH on 127.0.0.1:$SSH_PORT (tail $SERIAL_LOG to watch boot)..."
-  local i=0 max_wait=360
+  # TCG on a phone is slow: first boot (cloud-init) can take 10-20+ minutes.
+  local i=0 max_wait="${SSH_WAIT:-}"
+  if [ -z "$max_wait" ]; then
+    if [ "$(detect_accel)" = "kvm" ]; then max_wait=600; else max_wait=3600; fi
+  fi
+  log "Waiting for SSH on 127.0.0.1:$SSH_PORT, up to ${max_wait}s (tail -f $SERIAL_LOG to watch boot)..."
   while [ "$i" -lt "$max_wait" ]; do
     if ! vm_running; then
       die "QEMU exited unexpectedly. Check $SERIAL_LOG"
@@ -297,7 +301,7 @@ cmd_start() {
     fi
   done
   if [ "$i" -ge "$max_wait" ]; then
-    die "Timed out waiting for SSH after ${max_wait}s. Check $SERIAL_LOG"
+    die "Timed out waiting for SSH after ${max_wait}s. The VM is still running: re-run 'musl-blfs-vm start' to keep waiting, or check $SERIAL_LOG"
   fi
   log "SSH is up."
 
@@ -537,6 +541,7 @@ Environment / $WORK_DIR/config.env overrides:
   VM_RAM          RAM in MiB (default: 2048)
   BLFS_DISK_SIZE  Target musl BLFS qcow2 size (default: 6G)
   SSH_PORT        Build VM SSH port on 127.0.0.1 (default: 2222)
+  SSH_WAIT        Seconds to wait for the build VM SSH (default: 3600 on TCG, 600 on KVM)
   RUN_SSH_PORT    Finished musl BLFS VM SSH port on 127.0.0.1 (default: 2223)
   FORCE_TCG=1     Force TCG even if /dev/kvm is present
 EOF
