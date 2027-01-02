@@ -487,10 +487,13 @@ s_wget() { dest_std wget --sysconfdir=/etc --with-ssl=openssl; }
 s_git() {
   use_sysroot
   unpack git
-  make prefix=/usr NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_EXPAT=1 \
-    NO_INSTALL_HARDLINKS=1 CC="$TOOLS/lfs-cc" all
-  make prefix=/usr NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_EXPAT=1 \
-    DESTDIR="$LFS" install
+  # musl's regex lacks REG_STARTEND; use git's bundled regex. Pass the same
+  # vars to install so it doesn't rebuild with the host cc.
+  local gitvars=(prefix=/usr NO_GETTEXT=1 NO_TCLTK=1 NO_PERL=1 NO_PYTHON=1 NO_EXPAT=1
+    NO_REGEX=NeedsStartEnd NO_INSTALL_HARDLINKS=1 CC="$TOOLS/lfs-cc" AR=ar
+    CURL_LDFLAGS="-lcurl" uname_S=Linux uname_M=aarch64)
+  make "${gitvars[@]}" all
+  make "${gitvars[@]}" DESTDIR="$LFS" install
   cleanup_build git
 }
 
