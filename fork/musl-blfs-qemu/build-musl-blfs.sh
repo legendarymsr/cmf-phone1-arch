@@ -176,8 +176,27 @@ fetch_one() {
 
 # autoconf --host: required when cross compiling from a non-aarch64 host.
 cfg_host=()
-if [ "$NATIVE" = "1" ] && [ "$(uname -m)" != "aarch64" ] && [ "$(uname -m)" != "arm64" ]; then
-  cfg_host=(--host=aarch64-linux-musl)
+if [ "$NATIVE" = "1" ]; then
+  # Always configure as a cross build: the host (glibc) can't run test programs
+  # linked against the new musl sysroot, so configure must not try.
+  case "$(uname -m)" in
+    aarch64|arm64) cfg_host=(--host=aarch64-linux-musl --build=aarch64-unknown-linux-gnu) ;;
+    *) cfg_host=(--host=aarch64-linux-musl) ;;
+  esac
+fi
+
+# musl.cc native toolchains ship unprefixed binutils; add aarch64-linux-musl-* names
+# so --host builds find them, and put the toolchain on PATH.
+tc_links() {
+  local bin="$1" t
+  [ -d "$bin" ] || return 0
+  for t in ar as ld nm ranlib strip objcopy objdump readelf; do
+    [ -e "$bin/aarch64-linux-musl-$t" ] || { [ -e "$bin/$t" ] && ln -s "$t" "$bin/aarch64-linux-musl-$t"; }
+  done
+  export PATH="$bin:$PATH"
+}
+if [ "$NATIVE" = "1" ]; then
+  tc_links "${TOOLCHAIN_DIR:-$(dirname "$LFS")/toolchain}/$MUSL_TC_NAME/bin"
 fi
 
 want() {
@@ -309,7 +328,7 @@ setup_native_cc() {
     fi
     CC_REAL="$tc/bin/aarch64-linux-musl-gcc"
     # musl's own build calls aarch64-linux-musl-ar etc. by name.
-    export PATH="$tc/bin:$PATH"
+    tc_links "$tc/bin"
   fi
   [ -x "$CC_REAL" ] || command -v "$CC_REAL" >/dev/null 2>&1 || { echo "musl compiler not found: $CC_REAL"; exit 1; }
   echo "musl compiler: $CC_REAL"
