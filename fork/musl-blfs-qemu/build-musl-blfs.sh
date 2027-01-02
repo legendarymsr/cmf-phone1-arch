@@ -535,7 +535,9 @@ CONFIG_TLS=openssl
 CONFIG_IEEE80211N=y
 CONFIG_IEEE80211AC=y
 EOF
-  make CC="$TOOLS/lfs-cc" CFLAGS="-O2 -pipe -I$LFS/usr/include/libnl3"
+  # CFLAGS via the environment: on the make command line it would override the
+  # Makefile's own "CFLAGS += -I../src ..." and lose its include paths.
+  CFLAGS="-O2 -pipe -I$LFS/usr/include/libnl3" make CC="$TOOLS/lfs-cc"
   install -v -m755 wpa_supplicant wpa_cli wpa_passphrase "$LFS/usr/sbin/"
   cd "$SRC"
   cleanup_build wpa_supplicant
