@@ -193,7 +193,9 @@ tc_links() {
   for t in ar as ld nm ranlib strip objcopy objdump readelf; do
     [ -e "$bin/aarch64-linux-musl-$t" ] || { [ -e "$bin/$t" ] && ln -s "$t" "$bin/aarch64-linux-musl-$t"; }
   done
-  export PATH="$bin:$PATH"
+  # Append, never prepend: the native toolchain ships a plain gcc/ar that must
+  # not shadow the host ones (host build tools have to run on the glibc host).
+  export PATH="$PATH:$bin"
 }
 if [ "$NATIVE" = "1" ]; then
   tc_links "${TOOLCHAIN_DIR:-$(dirname "$LFS")/toolchain}/$MUSL_TC_NAME/bin"
@@ -378,7 +380,7 @@ s_musl() {
   # 03-toolwrap may have been skipped on resume; make sure the cross tools are on PATH.
   [ -n "$TOOLCHAIN_DIR" ] || TOOLCHAIN_DIR="$(dirname "$LFS")/toolchain"
   if [ "$NATIVE" = "1" ] && [ -d "$TOOLCHAIN_DIR/$MUSL_TC_NAME/bin" ]; then
-    export PATH="$TOOLCHAIN_DIR/$MUSL_TC_NAME/bin:$PATH"
+    export PATH="$PATH:$TOOLCHAIN_DIR/$MUSL_TC_NAME/bin"
   fi
   unpack musl
   local muslcc="gcc"
