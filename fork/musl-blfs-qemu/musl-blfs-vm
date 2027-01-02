@@ -590,11 +590,20 @@ need_tools() {
   fi
 }
 
+conf_with_x11() {
+  [ -f "$BLFS_CONF" ] && grep -Eq '^[[:space:]]*WITH_X11=1' "$BLFS_CONF"
+}
+
 cmd_deps_native() {
   if command -v pacman >/dev/null 2>&1; then
     # base-devel covers gcc, make, binutils, patch, etc. No UEFI firmware needed:
     # the finished system boots with -kernel.
-    local pkgs=(base-devel bc flex bison cpio perl openssl curl xz bzip2 e2fsprogs fakeroot rsync qemu-system-aarch64 openssh cmake)
+    local pkgs=(base-devel bc flex bison cpio perl openssl curl xz bzip2 e2fsprogs fakeroot rsync qemu-system-aarch64 openssh cmake gperf)
+    if conf_with_x11; then
+      # X11 build needs meson/ninja, python for meson, unzip for the font zip.
+      # QEMU graphical display on Arch Linux ARM is split into UI and device modules.
+      pkgs+=(meson ninja python unzip qemu-ui-gtk qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci)
+    fi
     log "Installing Arch packages: ${pkgs[*]}"
     sudo pacman -S --needed "${pkgs[@]}"
   else
@@ -624,6 +633,7 @@ native_build() {
   mkdir -p "$NATIVE_DIR/scripts"
   cp "$BUILD_SCRIPT" "$NATIVE_DIR/scripts/build-musl-blfs.sh"
   cp "${SSH_KEY}.pub" "$NATIVE_DIR/scripts/authorized_keys"
+  if [ -f "$SCRIPT_DIR/lfs-musl-logo.txt" ]; then cp "$SCRIPT_DIR/lfs-musl-logo.txt" "$NATIVE_DIR/scripts/lfs-musl-logo.txt"; fi
   local host
   host="$(uname -m)"
   log "Native build on $host (JOBS=$BUILD_JOBS of $HOST_NPROC cores). Sysroot: $SYSROOT"
@@ -632,15 +642,86 @@ native_build() {
     bash "$NATIVE_DIR/scripts/build-musl-blfs.sh" "$@"
 }
 
+# Read a simple KEY=value from blfs.conf (last assignment wins). Environment wins.
+conf_get() {
+  local key="$1" val=""
+  if [ -n "${!key+x}" ]; then printf '%s' "${!key}"; return; fi
+  if [ -f "$BLFS_CONF" ]; then
+    val="$(sed -n "s/^[[:space:]]*${key}=//p" "$BLFS_CONF" | tail -n1 | sed "s/[[:space:]]*#.*$//; s/^\"//; s/\"$//; s/^'// ; s/'$//")"
+  fi
+  printf '%s' "$val"
+}
+
+# Convert 2G / 512M / 2048 (MiB) to MiB.
+size_to_mb() {
+  local v="$1"
+  case "$v" in
+    *[Gg]) echo $(( ${v%[Gg]} * 1024 )) ;;
+    *[Mm]) echo "${v%[Mm]}" ;;
+    *[Kk]) echo $(( ${v%[Kk]} / 1024 )) ;;
+    ''|*[!0-9]*) die "Bad image size: '$v' (use e.g. 2G, 4096M or MiB as a number)" ;;
+    *) echo "$v" ;;
+  esac
+}
+
+find_tool() {
+  local t
+  t="$(command -v "$1" || true)"
+  [ -n "$t" ] || t="/sbin/$1"
+  [ -x "$t" ] || t="/usr/sbin/$1"
+  printf '%s' "$t"
+}
+
+# Target image size in MiB: IMAGE_SIZE if set, otherwise sysroot size + IMAGE_FREE_MB (default 2048).
+image_target_mb() {
+  local size_kb content_mb free_mb want
+  size_kb="$(du -sk "$SYSROOT" | awk '{print $1}')"
+  content_mb=$(( size_kb / 1024 + size_kb / 10240 + 64 ))
+  want="$(conf_get IMAGE_SIZE)"
+  if [ -n "$want" ]; then
+    want="$(size_to_mb "$want")"
+    if [ "$want" -lt "$content_mb" ]; then
+      warn "IMAGE_SIZE=${want} MiB is too small for the sysroot; using ${content_mb} MiB."
+      want="$content_mb"
+    fi
+    echo "$want"
+    return
+  fi
+  free_mb="$(conf_get IMAGE_FREE_MB)"
+  free_mb="${free_mb:-2048}"
+  [[ "$free_mb" =~ ^[0-9]+$ ]] || die "IMAGE_FREE_MB must be a number of MiB, got '$free_mb'"
+  echo $(( content_mb + free_mb ))
+}
+
+grow_image() {
+  local target_mb="$1" e2fsck resize2fs rc
+  e2fsck="$(find_tool e2fsck)"
+  resize2fs="$(find_tool resize2fs)"
+  [ -x "$e2fsck" ] && [ -x "$resize2fs" ] || die "e2fsck/resize2fs not found. Run 'musl-blfs-vm deps' (e2fsprogs)."
+  log "Growing $IMAGE to ${target_mb} MiB (keeps everything already on it)..."
+  truncate -s "${target_mb}M" "$IMAGE"
+  rc=0; "$e2fsck" -fy "$IMAGE" >/dev/null || rc=$?
+  [ "$rc" -le 1 ] || die "e2fsck failed on $IMAGE (exit $rc)"
+  "$resize2fs" "$IMAGE" >/dev/null || die "resize2fs failed on $IMAGE"
+}
+
 make_image() {
   export PATH="$PATH:/usr/sbin:/sbin"
   [ -f "$SYSROOT/boot/Image" ] || die "No kernel in $SYSROOT/boot. Run 'musl-blfs-vm build' first."
-  local mkfs size_kb size_mb
-  mkfs="$(command -v mkfs.ext4 || true)"
-  [ -n "$mkfs" ] || mkfs=/sbin/mkfs.ext4
-  size_kb="$(du -sk "$SYSROOT" | awk '{print $1}')"
-  size_mb=$(( size_kb / 1024 + size_kb / 10240 + 64 ))
-  log "Creating ext4 image $IMAGE (${size_mb} MiB) without root..."
+  local mkfs size_mb cur_mb
+  mkfs="$(find_tool mkfs.ext4)"
+  size_mb="$(image_target_mb)"
+  if [ -f "$IMAGE" ]; then
+    cur_mb=$(( ($(stat -c %s "$IMAGE") + 1048575) / 1048576 ))
+    if [ "$cur_mb" -lt "$size_mb" ] && [ "${IMAGE_GROW_OK:-0}" = "1" ]; then
+      grow_image "$size_mb"
+      mkdir -p "$(dirname "$NATIVE_KERNEL")"
+      cp "$SYSROOT/boot/Image" "$NATIVE_KERNEL"
+      log "Image ready: $IMAGE ($(du -h --apparent-size "$IMAGE" | awk '{print $1}') sparse, $(du -h "$IMAGE" | awk '{print $1}') on disk), kernel: $NATIVE_KERNEL"
+      return
+    fi
+  fi
+  log "Creating sparse ext4 image $IMAGE (${size_mb} MiB) without root..."
   rm -f "${IMAGE}.tmp"
   truncate -s "${size_mb}M" "${IMAGE}.tmp"
   if command -v fakeroot >/dev/null 2>&1; then
@@ -652,7 +733,7 @@ make_image() {
   mv "${IMAGE}.tmp" "$IMAGE"
   mkdir -p "$(dirname "$NATIVE_KERNEL")"
   cp "$SYSROOT/boot/Image" "$NATIVE_KERNEL"
-  log "Image ready: $IMAGE ($(du -h "$IMAGE" | awk '{print $1}')), kernel: $NATIVE_KERNEL"
+  log "Image ready: $IMAGE ($(du -h --apparent-size "$IMAGE" | awk '{print $1}') sparse, $(du -h "$IMAGE" | awk '{print $1}') on disk), kernel: $NATIVE_KERNEL"
 }
 
 cmd_native_build() {
@@ -698,6 +779,35 @@ cmd_native_status() {
 }
 
 cmd_run_native() {
+  local accel cpu_arg accel_arg gui=0 a
+  for a in "$@"; do
+    case "$a" in
+      --gui) gui=1 ;;
+      --no-gui) gui=2 ;;
+    esac
+  done
+  # Graphical display when X11 was built, unless --no-gui.
+  if [ "$gui" = 0 ] && [ -x "$SYSROOT/usr/bin/dwm" ]; then
+    gui=1
+  fi
+  local display_args=(-nographic)
+  if [ "$gui" = 1 ]; then
+    local backend="${QEMU_DISPLAY:-}"
+    if [ -z "$backend" ]; then
+      if [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+        if qemu-system-aarch64 -display help 2>&1 | grep -qx gtk; then backend=gtk
+        elif qemu-system-aarch64 -display help 2>&1 | grep -qx sdl; then backend=sdl
+        fi
+      fi
+      [ -n "$backend" ] || backend=none
+    fi
+    display_args=(-display "$backend" -serial mon:stdio
+      -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci)
+    log "Graphical display: $backend (virtio-gpu, virtio-keyboard, virtio-tablet). Serial console stays on stdio."
+    if [ "$backend" = none ]; then
+      warn "No window display available. Set QEMU_DISPLAY=gtk, sdl or vnc=127.0.0.1:1."
+    fi
+  fi
   local accel cpu_arg accel_arg
   accel="$(detect_accel)"
   if [ "$accel" = "kvm" ]; then
@@ -716,7 +826,7 @@ cmd_run_native() {
     -m "$VM_RAM" \
     -kernel "$NATIVE_KERNEL" \
     -append "root=/dev/vda rw console=ttyAMA0 init=/sbin/init" \
-    -nographic \
+    "${display_args[@]}" \
     -device virtio-rng-pci \
     -drive "if=virtio,file=$IMAGE,format=raw,cache=unsafe" \
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${RUN_SSH_PORT}-:22" \
@@ -772,7 +882,7 @@ case "${1:-help}" in
   all)            shift; cmd_native_all "$@" ;;
   deps)           shift; cmd_deps_native "$@" ;;
   build|resume)   shift; cmd_native_build "$@" ;;
-  image)          shift; make_image ;;
+  image)          shift; IMAGE_GROW_OK=1 make_image ;;
   status)         shift; cmd_native_status "$@" ;;
   stop)           shift; cmd_stop "$@" ;;
   clean)          shift; cmd_clean "$@" ;;

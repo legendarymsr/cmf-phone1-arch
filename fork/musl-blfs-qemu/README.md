@@ -86,7 +86,7 @@ It builds fastfetch 2.66.1 with cmake and a cross toolchain file. 2.66.1 is used
 | `musl-blfs-vm all` | deps, native build, ext4 image. Stops an old build VM first |
 | `musl-blfs-vm deps` | Install `base-devel bc flex bison cpio perl openssl curl xz bzip2 e2fsprogs fakeroot rsync qemu-system-aarch64 openssh` with pacman |
 | `musl-blfs-vm build` / `resume` | Native checkpointed build, then the image |
-| `musl-blfs-vm image` | Recreate the ext4 image from the sysroot |
+| `musl-blfs-vm image` | Recreate the ext4 image from the sysroot. If the existing image is smaller than the target size, grow it instead (keeps files already on it) |
 | `musl-blfs-vm run` | Boot the finished system |
 | `musl-blfs-vm status` | Show checkpoints, image and old VM state |
 | `musl-blfs-vm stop` | Stop the old Alpine build VM |
@@ -113,3 +113,23 @@ Full `all` from scratch with the cross toolchain already downloaded: about 5 min
 The native aarch64 path uses the same musl.cc toolchain layout as the tested x86_64 cross path (native build of the toolchain itself), but has not been run end to end on aarch64 hardware yet.
 
 Old VM disks from the earlier flow (`build-host.qcow2`, `blfs-target.qcow2`) are left in place. Delete them yourself if you want the space back.
+
+## Image size
+
+The ext4 image is created sparse: it is sized for the built system plus `IMAGE_FREE_MB` MiB of free space (default `2048`, about 2 GiB free), but the free part takes no real disk space on the host. Set `IMAGE_SIZE` (for example `4G`) in `blfs.conf` to pick a fixed total size instead.
+
+If you already have a smaller image (older builds sized it tightly), stop the VM and run `musl-blfs-vm image`. It grows the image in place with `truncate`, `e2fsck -fy` and `resize2fs`, so anything you installed or saved inside the guest stays. `build` and `all` still recreate the image from the sysroot at the target size.
+
+## Optional X11 desktop (dwm, st, dmenu)
+
+Set `WITH_X11=1` in `blfs.conf` and rebuild. This builds the X.Org server (modesetting driver on virtio-gpu), xinit/startx, JetBrains Mono, and suckless `dwm`, `st` and `dmenu` with Tokyo Night colours. It stays off by default.
+
+`musl-blfs-vm run` then opens a graphical QEMU window (gtk, or sdl) with virtio-gpu, a virtio keyboard and a virtio tablet. The serial console stays on stdio. Use `musl-blfs-vm run --no-gui` for serial only, or set `QEMU_DISPLAY` (for example `vnc=127.0.0.1:1`).
+
+Log in on the serial console as `root` (password `musl`) and run `startx`. `~/.xinitrc` starts dwm on a Tokyo Night background.
+
+Keys (Mod is Alt):
+
+- `Alt+Shift+Return`: open st
+- `Alt+p`: open dmenu
+- `Alt+Shift+q`: quit dwm (ends the X session)

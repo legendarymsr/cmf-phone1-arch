@@ -217,7 +217,7 @@ want() {
 
 # Redo the config step when fastfetch was added to or removed from BLFS_PACKAGES.
 if [ -f "$STATE" ] && grep -qx 90-config "$STATE"; then
-  if want fastfetch && ! grep -q fastfetch "$LFS/etc/profile" 2>/dev/null; then
+  if want fastfetch && { ! grep -q fastfetch "$LFS/etc/profile" 2>/dev/null || [ ! -f "$LFS/etc/xdg/fastfetch/logo.txt" ] || ! cmp -s "$SCRIPT_DIR/lfs-musl-logo.txt" "$LFS/etc/xdg/fastfetch/logo.txt"; }; then
     sed -i '/^90-config$/d' "$STATE"
   elif ! want fastfetch && grep -q fastfetch "$LFS/etc/profile" 2>/dev/null; then
     sed -i '/^90-config$/d' "$STATE"
@@ -229,9 +229,23 @@ if [ -f "$STATE" ] && grep -qx 02-sources "$STATE"; then
   _missing=0
   want wget && [ -z "$(tb wget)" ] && _missing=1
   want fastfetch && [ -z "$(tb fastfetch)" ] && _missing=1
+  [ "$WITH_X11" = "1" ] && [ -z "$(tb xorg-server)" ] && _missing=1
+  [ "$WITH_X11" = "1" ] && [ -z "$(tb expat)" ] && _missing=1
+  [ "$WITH_X11" = "1" ] && [ -z "$(tb libevdev)" ] && _missing=1
+  [ "$WITH_X11" = "1" ] && [ -z "$(tb mtdev)" ] && _missing=1
+  [ "$WITH_X11" = "1" ] && [ -z "$(tb libXinerama)" ] && _missing=1
   [ "$WITH_BASH" = "1" ] && [ -z "$(tb bash)" ] && _missing=1
   if [ "$_missing" = 1 ]; then
     sed -i '/^02-sources$/d' "$STATE"
+  fi
+fi
+
+# Redo X11 and the kernel when WITH_X11 changes after an earlier build.
+if [ -f "$STATE" ]; then
+  if [ "$WITH_X11" = "1" ] && ! grep -qx 40-x11 "$STATE"; then
+    sed -i -e '/^95-kernel$/d' -e '/^98-strip$/d' -e '/^99-check$/d' "$STATE"
+  elif [ "$WITH_X11" != "1" ] && [ -f "$LFS/boot/config-${KERNEL_VER}" ] && grep -q '^CONFIG_DRM_VIRTIO_GPU=y' "$LFS/boot/config-${KERNEL_VER}"; then
+    sed -i -e '/^95-kernel$/d' -e '/^99-check$/d' "$STATE"
   fi
 fi
 
@@ -329,11 +343,34 @@ https://xorg.freedesktop.org/releases/individual/lib/libXext-1.3.6.tar.xz
 https://xorg.freedesktop.org/releases/individual/lib/libXrender-0.9.11.tar.xz
 https://xorg.freedesktop.org/releases/individual/lib/libXfixes-6.0.1.tar.xz
 https://download-mirror.savannah.gnu.org/releases/freetype/freetype-2.13.3.tar.xz
+https://github.com/libexpat/libexpat/releases/download/R_2_7_3/expat-2.7.3.tar.xz
 https://www.freedesktop.org/software/fontconfig/release/fontconfig-2.15.0.tar.xz
 https://xorg.freedesktop.org/releases/individual/lib/libXft-2.3.8.tar.xz
 https://dl.suckless.org/dwm/dwm-6.5.tar.gz
 https://dl.suckless.org/st/st-0.9.2.tar.gz
 https://dl.suckless.org/tools/dmenu-5.3.tar.gz
+https://www.x.org/pub/individual/lib/libfontenc-1.1.10.tar.xz
+https://www.x.org/pub/individual/lib/libXfont2-2.0.10.tar.xz
+https://www.x.org/pub/individual/lib/pixman-0.44.2.tar.xz
+https://dri.freedesktop.org/libdrm/libdrm-2.4.124.tar.xz
+https://www.x.org/pub/individual/lib/libpciaccess-0.19.1.tar.xz
+https://www.x.org/pub/individual/lib/libxkbfile-1.2.0.tar.xz
+https://www.x.org/pub/individual/lib/libxshmfence-1.3.3.tar.xz
+https://www.x.org/pub/individual/lib/libxcvt-0.1.3.tar.xz
+https://www.x.org/pub/individual/data/xkeyboard-config/xkeyboard-config-2.45.tar.xz
+https://www.x.org/pub/individual/app/xkbcomp-1.5.0.tar.xz
+https://www.x.org/pub/individual/xserver/xorg-server-21.1.18.tar.xz
+https://www.freedesktop.org/software/libevdev/libevdev-1.13.6.tar.xz
+https://bitmath.org/code/mtdev/mtdev-1.1.7.tar.bz2
+https://www.x.org/pub/individual/driver/xf86-input-evdev-2.11.0.tar.xz
+https://www.x.org/pub/individual/app/xinit-1.4.4.tar.xz
+https://www.x.org/pub/individual/lib/libICE-1.1.1.tar.xz
+https://www.x.org/pub/individual/lib/libSM-1.2.4.tar.xz
+https://www.x.org/pub/individual/lib/libXt-1.3.0.tar.xz
+https://www.x.org/pub/individual/lib/libXmu-1.2.1.tar.xz
+https://www.x.org/pub/individual/lib/libXinerama-1.1.5.tar.xz
+https://www.x.org/pub/individual/app/xauth-1.1.5.tar.xz
+https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
 "
 
 # Pick the musl compiler for native builds.
@@ -468,13 +505,30 @@ s_bash() {
   cleanup_build bash
 }
 
+# libtool archives record target paths (/usr/lib/libXau.la). When cross
+# building, point those references into the sysroot.
+fix_la() {
+  [ "$NATIVE" = "1" ] || return 0
+  local f
+  for f in "$LFS"/usr/lib/*.la; do
+    [ -f "$f" ] || continue
+    sed -i "s#\([ '=/]\)/usr/lib/\([^ ']*\.la\)#\1$LFS/usr/lib/\2#g; s#^libdir='/usr/lib'#libdir='$LFS/usr/lib'#" "$f"
+  done
+}
+
 dest_std() {
   local pkg="$1"; shift
   use_sysroot
   unpack "$pkg"
-  ./configure "${cfg_host[@]}" --prefix=/usr --disable-nls "$@"
+  local mz=()
+  # libX11 runs a test program for this; musl's malloc(0) returns non-NULL.
+  if grep -q -- '--enable-malloc0returnsnull' configure; then
+    mz=(--disable-malloc0returnsnull)
+  fi
+  ./configure "${cfg_host[@]}" --prefix=/usr --disable-nls "${mz[@]}" "$@"
   make
   make DESTDIR="$LFS" install
+  fix_la
   cleanup_build "$pkg"
 }
 
@@ -613,21 +667,280 @@ EOF
   cleanup_build fastfetch
 }
 
+# Meson cross file for the target. Build-time programs (meson, ninja, python)
+# stay the host ones; only the compiler and find paths point at the sysroot.
+write_meson_cross() {
+  mkdir -p "$TOOLS"
+  cat > "$TOOLS/aarch64-musl-meson.ini" <<EOF
+[binaries]
+c = '$TOOLS/lfs-cc'
+ar = '$(command -v aarch64-linux-musl-ar || echo ar)'
+strip = '$(command -v aarch64-linux-musl-strip || echo strip)'
+pkg-config = '$(command -v pkg-config)'
+
+[host_machine]
+system = 'linux'
+cpu_family = 'aarch64'
+cpu = 'aarch64'
+endian = 'little'
+
+[properties]
+pkg_config_libdir = '$LFS/usr/lib/pkgconfig:$LFS/usr/share/pkgconfig'
+EOF
+}
+
+dest_meson() {
+  local pkg="$1"; shift
+  use_sysroot
+  unpack "$pkg"
+  write_meson_cross
+  meson setup build --cross-file "$TOOLS/aarch64-musl-meson.ini" \
+    --prefix=/usr --libdir=/usr/lib --buildtype=release "$@"
+  ninja -C build
+  DESTDIR="$LFS" ninja -C build install
+  cd "$SRC"
+  cleanup_build "$pkg"
+}
+
+# Tiny xsetroot replacement: paints the root window Tokyo Night background.
+# (xsetroot itself would pull in xbitmaps and libXcursor.)
+x11_setbg() {
+  cat > "$BUILDROOT/setbg.c" <<'EOF'
+#include <X11/Xlib.h>
+#include <stdlib.h>
+int main(void) {
+	Display *d = XOpenDisplay(NULL);
+	if (!d) return 1;
+	int s = DefaultScreen(d);
+	XColor c;
+	if (!XParseColor(d, DefaultColormap(d, s), "#1a1b26", &c) || !XAllocColor(d, DefaultColormap(d, s), &c))
+		return 1;
+	XSetWindowBackground(d, RootWindow(d, s), c.pixel);
+	XClearWindow(d, RootWindow(d, s));
+	XCloseDisplay(d);
+	return 0;
+}
+EOF
+  "$TOOLS/lfs-cc" -O2 -o "$LFS/usr/bin/setbg" "$BUILDROOT/setbg.c" -I"$LFS/usr/include" -L"$LFS/usr/lib" -lX11
+  rm -f "$BUILDROOT/setbg.c"
+}
+
+x11_conf() {
+  # X server, input and startx configuration (Tokyo Night).
+  # startx calls /usr/bin/mcookie (from util-linux, not installed here).
+  # BusyBox hexdump cannot do startx's fallback format, so ship a tiny mcookie.
+  cat > "$LFS/usr/bin/mcookie" <<'EOF'
+#!/bin/sh
+# 128-bit random hex cookie for Xauthority
+od -An -N16 -tx1 /dev/urandom | tr -d ' \n'
+echo
+EOF
+  chmod 0755 "$LFS/usr/bin/mcookie"
+  mkdir -p "$LFS/etc/X11/xorg.conf.d" "$LFS/usr/share/dwm" "$LFS/root"
+
+  cat > "$LFS/etc/X11/xorg.conf.d/10-virtio.conf" <<'EOF'
+# QEMU virt: virtio-gpu via the built-in modesetting driver (DRM/KMS).
+Section "ServerFlags"
+    # No udev in this system: do not hotplug, use the explicit devices below.
+    Option "AutoAddDevices" "false"
+    Option "AutoEnableDevices" "true"
+EndSection
+
+Section "Device"
+    Identifier "virtio-gpu"
+    Driver "modesetting"
+    Option "AccelMethod" "none"
+EndSection
+
+Section "InputDevice"
+    Identifier "keyboard"
+    Driver "evdev"
+    Option "Device" "/dev/input/event0"
+    Option "XkbRules" "evdev"
+    Option "XkbModel" "pc105"
+    Option "XkbLayout" "us"
+EndSection
+
+Section "InputDevice"
+    Identifier "tablet"
+    Driver "evdev"
+    Option "Device" "/dev/input/event1"
+EndSection
+
+Section "InputDevice"
+    Identifier "keyboard2"
+    Driver "evdev"
+    Option "Device" "/dev/input/event2"
+    Option "XkbRules" "evdev"
+    Option "XkbModel" "pc105"
+    Option "XkbLayout" "us"
+EndSection
+
+Section "ServerLayout"
+    Identifier "layout"
+    InputDevice "keyboard" "CoreKeyboard"
+    InputDevice "tablet" "CorePointer"
+    InputDevice "keyboard2" "CoreKeyboard"
+EndSection
+EOF
+
+  cat > "$LFS/root/.xinitrc" <<'EOF'
+#!/bin/sh
+# Started by startx. dwm reads ~/.dwm/autostart if present.
+[ -f "$HOME/.Xresources" ] && xrdb -merge "$HOME/.Xresources" 2>/dev/null
+setbg 2>/dev/null
+exec dwm
+EOF
+  chmod 755 "$LFS/root/.xinitrc"
+
+  # st colours: Tokyo Night
+  cat > "$LFS/root/.Xresources" <<'EOF'
+st.font: JetBrains Mono:pixelsize=16
+st.background: #1a1b26
+st.foreground: #c0caf5
+st.cursorColor: #c0caf5
+st.color0: #15161e
+st.color1: #f7768e
+st.color2: #9ece6a
+st.color3: #e0af68
+st.color4: #7aa2f7
+st.color5: #bb9af7
+st.color6: #7dcfff
+st.color7: #a9b1d6
+st.color8: #414868
+st.color9: #f7768e
+st.color10: #9ece6a
+st.color11: #e0af68
+st.color12: #7aa2f7
+st.color13: #bb9af7
+st.color14: #7dcfff
+st.color15: #c0caf5
+EOF
+
+  cat > "$LFS/usr/share/dwm/README" <<'EOF'
+dwm keys (Mod = Alt):
+  Mod+Shift+Return  open st
+  Mod+p             dmenu (type a program name, Enter)
+  Mod+Shift+c       close the focused window
+  Mod+j / Mod+k     focus next / previous window
+  Mod+Return        swap focused window with master
+  Mod+t / Mod+f / Mod+m   tile / floating / monocle layout
+  Mod+Shift+q       quit dwm (ends the X session)
+EOF
+}
+
 s_x11() {
   local pkg
   for pkg in util-macros xorgproto xtrans libXau libXdmcp xcb-proto libxcb libX11 libXext libXrender libXfixes; do
     dest_std "$pkg" --disable-static
   done
   dest_std freetype --disable-static
+  dest_std expat --disable-static --without-docbook
   dest_std fontconfig --disable-static --disable-docs
   dest_std libXft --disable-static
+
+  # Server dependencies
+  dest_std libfontenc --disable-static
+  dest_std libXfont2 --disable-static
+  dest_std libxshmfence --disable-static
+  dest_meson pixman -Dtests=disabled -Ddemos=disabled
+  dest_meson libdrm -Dintel=disabled -Dradeon=disabled -Damdgpu=disabled \
+    -Dnouveau=disabled -Dvmwgfx=disabled -Dtests=false -Dcairo-tests=disabled \
+    -Dman-pages=disabled -Dvalgrind=disabled -Dudev=false
+  dest_meson libpciaccess
+  dest_meson libxkbfile
+  dest_meson libxcvt
+  dest_meson xkeyboard-config -Dnls=false
+  dest_std xkbcomp --disable-static
+
+  # X server: modesetting driver, no glamor, no udev, no DRI
+  use_sysroot
+  unpack xorg-server
+  ./configure "${cfg_host[@]}" --prefix=/usr --disable-glamor --disable-glx \
+    --disable-dri --enable-dri2 --disable-dri3 \
+    --disable-config-udev --disable-config-udev-kms --disable-systemd-logind \
+    --disable-suid-wrapper --disable-libunwind --disable-unit-tests \
+    --disable-xephyr --disable-xnest --disable-xvfb \
+    --enable-xorg --with-sha1=libcrypto \
+    --with-xkb-path=/usr/share/X11/xkb --with-xkb-output=/var/lib/xkb --with-log-dir=/var/log \
+    --with-xkb-bin-directory=/usr/bin
+  make
+  make DESTDIR="$LFS" install
+  cleanup_build xorg-server
+
+  dest_meson libevdev -Ddocumentation=disabled -Dtests=disabled
+  dest_std mtdev --disable-static
+
+  # xf86-input-evdev treats a missing libudev as fatal, but udev is only used to
+  # spot virtual devices. Without udev, build it without libudev.
+  use_sysroot
+  unpack xf86-input-evdev
+  sed -i 's/as_fn_error \$? "Package requirements (libudev) were not met:/: "Package requirements (libudev) were not met:/' configure
+  ./configure "${cfg_host[@]}" --prefix=/usr --disable-nls
+  make
+  make DESTDIR="$LFS" install
+  cleanup_build xf86-input-evdev
+  # xauth needs libXmu (libXmuu), which needs libXt, libSM and libICE.
+  dest_std libICE --disable-static
+  dest_std libSM --disable-static
+  dest_std libXt --disable-static
+  dest_std libXmu --disable-static
+  dest_std libXinerama --disable-static
+  dest_std xauth
+  use_sysroot
+  unpack xinit
+  ./configure "${cfg_host[@]}" --prefix=/usr --with-xinitdir=/etc/X11/xinit
+  make
+  make DESTDIR="$LFS" install
+  cleanup_build xinit
+
+  # JetBrains Mono
+  mkdir -p "$LFS/usr/share/fonts/TTF"
+  unzip -o -q "$SRC/JetBrainsMono-2.304.zip" 'fonts/ttf/*' -d "$BUILDROOT/jbm"
+  cp "$BUILDROOT"/jbm/fonts/ttf/*.ttf "$LFS/usr/share/fonts/TTF/"
+  rm -rf "$BUILDROOT/jbm"
+  fc-cache -f "$LFS/usr/share/fonts" 2>/dev/null || "$LFS/usr/bin/fc-cache" -f || true
+
   for pkg in dwm st dmenu; do
     use_sysroot
     unpack "$pkg"
-    make CC="$TOOLS/lfs-cc" PREFIX=/usr X11INC="$LFS/usr/include" X11LIB="$LFS/usr/lib"
+    case "$pkg" in
+      dwm) x11_dwm_config ;;
+      st)  x11_st_config ;;
+      dmenu) x11_dmenu_config ;;
+    esac
+    make CC="$TOOLS/lfs-cc" FREETYPEINC="$LFS/usr/include/freetype2" PREFIX=/usr X11INC="$LFS/usr/include" X11LIB="$LFS/usr/lib"
     make PREFIX=/usr DESTDIR="$LFS" install
     cleanup_build "$pkg"
   done
+  x11_setbg
+  x11_conf
+}
+
+x11_dwm_config() {
+  cp config.def.h config.h
+  sed -i 's/static const char \*fonts\[\].*/static const char *fonts[] = { "JetBrains Mono:size=10" };/' config.h
+  sed -i 's/^static const char dmenufont\[\] *= .*/static const char dmenufont[]       = "JetBrains Mono:size=10";/' config.h
+  # colours: bg #1a1b26, fg #c0caf5, selected blue #7aa2f7 / purple #bb9af7
+  sed -i 's/"#222222"/"#1a1b26"/; s/"#444444"/"#414868"/; s/"#bbbbbb"/"#c0caf5"/; s/"#eeeeee"/"#1a1b26"/; s/"#005577"/"#7aa2f7"/' config.h
+  sed -i 's/\[SchemeSel\]  = { col_gray4, col_cyan,  col_cyan  }/[SchemeSel]  = { "#1a1b26", "#7aa2f7", "#bb9af7" }/' config.h
+  grep -q '#bb9af7' config.h
+}
+
+x11_st_config() {
+  cp config.def.h config.h
+  sed -i 's/^static char \*font = .*/static char *font = "JetBrains Mono:pixelsize=16:antialias=true:autohint=true";/' config.h
+  sed -i 's/"#cccccc",/"#c0caf5",/; s/"#555555",/"#1a1b26",/' config.h
+  sed -i 's/"gray90", \/\* default foreground colour \*\//"#c0caf5", \/* default foreground colour *\//' config.h
+  sed -i 's/"black", \/\* default background colour \*\//"#1a1b26", \/* default background colour *\//' config.h
+}
+
+x11_dmenu_config() {
+  cp config.def.h config.h
+  sed -i 's/"monospace:size=10"/"JetBrains Mono:size=10"/' config.h
+  sed -i 's/\[SchemeNorm\] = { "#bbbbbb", "#222222" }/[SchemeNorm] = { "#c0caf5", "#1a1b26" }/' config.h
+  sed -i 's/\[SchemeSel\] = { "#eeeeee", "#005577" }/[SchemeSel] = { "#1a1b26", "#7aa2f7" }/' config.h
+  grep -q 'JetBrains Mono' config.h
 }
 
 s_config() {
@@ -695,11 +1008,18 @@ if [ -z "${MUSL_FASTFETCH_SHOWN:-}" ]; then
 fi
 EOF
     mkdir -p "$LFS/etc/xdg/fastfetch"
+    # Logo lives in the repo file next to this script (installed by install.sh).
+    if [ ! -f "$SCRIPT_DIR/lfs-musl-logo.txt" ]; then
+      echo "Missing $SCRIPT_DIR/lfs-musl-logo.txt (re-run install.sh)" >&2
+      exit 1
+    fi
+    cp "$SCRIPT_DIR/lfs-musl-logo.txt" "$LFS/etc/xdg/fastfetch/logo.txt"
     cat > "$LFS/etc/xdg/fastfetch/config.jsonc" <<'EOF'
 {
   // Tokyo Night: keys blue #7aa2f7, title purple #bb9af7
   "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
   "logo": {
+    "source": "/etc/xdg/fastfetch/logo.txt",
     "color": {
       "1": "#7aa2f7",
       "2": "#bb9af7"
@@ -821,12 +1141,24 @@ s_kernel() {
   do
     ./scripts/config --enable "$opt"
   done
+  if [ "$WITH_X11" = "1" ]; then
+    # virtio-gpu (DRM/KMS) for the modesetting driver, evdev + virtio input
+    # for keyboard/tablet, VT for the X server, Unix sockets for X clients.
+    for opt in DRM DRM_VIRTIO_GPU DRM_FBDEV_EMULATION FB FB_CORE VT VT_CONSOLE       INPUT INPUT_EVDEV VIRTIO_INPUT INPUT_KEYBOARD INPUT_MOUSE HID HID_GENERIC USB_HID       UNIX TMPFS_POSIX_ACL; do
+      ./scripts/config --enable "$opt"
+    done
+  fi
   ./scripts/config --disable MODULES --disable DEBUG_INFO --disable DEBUG_KERNEL
   make ARCH=arm64 "${kcross[@]}" olddefconfig
   # Record what actually stuck, so a missing symbol is visible in the log.
   for o in CONFIG_VIRTIO_BLK CONFIG_VIRTIO_NET CONFIG_VIRTIO_PCI CONFIG_EXT4_FS CONFIG_SERIAL_AMBA_PL011 CONFIG_DEVTMPFS CONFIG_ARM_PSCI_FW CONFIG_RTC_DRV_PL031; do
     grep -q "^$o=y" .config || { echo "kernel config missing $o"; exit 1; }
   done
+  if [ "$WITH_X11" = "1" ]; then
+    for o in CONFIG_DRM CONFIG_DRM_VIRTIO_GPU CONFIG_INPUT_EVDEV CONFIG_VIRTIO_INPUT CONFIG_VT CONFIG_UNIX; do
+      grep -q "^$o=y" .config || { echo "kernel config missing $o"; exit 1; }
+    done
+  fi
   make ARCH=arm64 "${kcross[@]}" Image
   mkdir -p "$LFS/boot"
   cp -v arch/arm64/boot/Image "$LFS/boot/Image"
@@ -874,7 +1206,7 @@ fi
 if want curl || want wget || want git || want fastfetch || [ "$WITH_X11" = "1" ]; then
   run_step 20-zlib s_zlib
 fi
-if want curl || want wget || want git || want wpa_supplicant; then
+if want curl || want wget || want git || want wpa_supplicant || [ "$WITH_X11" = "1" ]; then
   run_step 21-openssl s_openssl
 fi
 if want curl || want git || want ca-certificates; then

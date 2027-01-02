@@ -30,6 +30,7 @@ fetch_file() {
 echo "[musl-blfs-qemu] Installing to $INSTALL_DIR ..."
 fetch_file "musl-blfs-vm" "$INSTALL_DIR/musl-blfs-vm" 0755
 fetch_file "build-musl-blfs.sh" "$INSTALL_DIR/build-musl-blfs.sh" 0755
+fetch_file "lfs-musl-logo.txt" "$INSTALL_DIR/lfs-musl-logo.txt" 0644
 if [ -e "$INSTALL_DIR/blfs.conf" ]; then
   echo "[musl-blfs-qemu] Keeping existing $INSTALL_DIR/blfs.conf (downloading fresh default as blfs.conf.default)"
   fetch_file "blfs.conf" "$INSTALL_DIR/blfs.conf.default" 0644
