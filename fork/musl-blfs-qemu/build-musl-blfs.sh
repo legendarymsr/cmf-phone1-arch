@@ -449,7 +449,18 @@ dest_std() {
   cleanup_build "$pkg"
 }
 
-s_zlib() { dest_std zlib --prefix=/usr; rm -f "$LFS/usr/lib/libz.a"; }
+s_zlib() {
+  # zlib's configure is not autoconf: no --host, it reads CHOST instead.
+  use_sysroot
+  unpack zlib
+  local chost=""
+  [ "$NATIVE" = "1" ] && chost="aarch64-linux-musl"
+  CHOST="$chost" ./configure --prefix=/usr --shared
+  make
+  make DESTDIR="$LFS" install
+  rm -f "$LFS/usr/lib/libz.a"
+  cleanup_build zlib
+}
 
 s_openssl() {
   use_sysroot
