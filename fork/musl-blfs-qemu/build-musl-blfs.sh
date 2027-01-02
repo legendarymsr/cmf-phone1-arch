@@ -82,6 +82,12 @@ STATE="$SRC/.state"
 if [ -f "$SRC/.toolbin/lfs-cc" ] && grep -q '/musl/bin/musl-gcc' "$SRC/.toolbin/lfs-cc" && [ -f "$STATE" ]; then
   sed -i -e '/^03-toolwrap$/d' -e '/^05-musl$/d' "$STATE"
 fi
+# Older rcS printed Linux-console palette escapes (ESC ]P...) to the serial port;
+# terminals like foot/Termux treat that as an unterminated OSC and swallow all
+# output after it, hiding the login prompt. Redo the config step to drop it.
+if [ -f "$STATE" ] && grep -q 'P01a1b26' "$LFS/etc/init.d/rcS" 2>/dev/null; then
+  sed -i '/^90-config$/d' "$STATE"
+fi
 LOGDIR="$SRC/.logs"
 BUILDROOT="$SRC/.build"
 TOOLS="$SRC/.toolbin"
@@ -644,9 +650,6 @@ mount -t devpts devpts /dev/pts
 mount -t tmpfs tmpfs /run
 mount -o remount,rw /
 hostname -F /etc/hostname 2>/dev/null || hostname musl-blfs
-if [ "${TOKYO_NIGHT:-1}" = "1" ]; then
-  printf '\033]P01a1b26\033]P1f7768e\033]P29ece6a\033]P3e0af68\033]P47aa2f7\033]P5bb9af7\033]P67dcfff\033]P7c0caf5' > /dev/ttyAMA0 2>/dev/null || true
-fi
 ip link set lo up 2>/dev/null || true
 for n in eth0 enp0s1 ens1; do
   if [ -d "/sys/class/net/$n" ]; then
