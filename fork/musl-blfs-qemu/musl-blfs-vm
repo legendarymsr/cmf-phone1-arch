@@ -801,9 +801,26 @@ cmd_run_native() {
       fi
       [ -n "$backend" ] || backend=none
     fi
-    display_args=(-display "$backend" -serial mon:stdio
-      -device virtio-gpu-pci -device virtio-keyboard-pci -device virtio-tablet-pci)
-    log "Graphical display: $backend (virtio-gpu, virtio-keyboard, virtio-tablet). Serial console stays on stdio."
+    local res="${GUI_RES:-$(conf_get GUI_RES)}"
+    local gpu="virtio-gpu-pci"
+    if [ -n "$res" ]; then
+      case "$res" in
+        [0-9]*x[0-9]*)
+          gpu="virtio-gpu-pci,xres=${res%x*},yres=${res#*x}" ;;
+        *) die "GUI_RES must look like 1080x2400 (got '$res')" ;;
+      esac
+    fi
+    local full="${QEMU_FULLSCREEN:-$(conf_get QEMU_FULLSCREEN)}"
+    local disp="$backend"
+    if [ "$full" = 1 ]; then
+      case "$backend" in
+        gtk*|sdl*) disp="$backend,full-screen=on" ;;
+        *) warn "QEMU_FULLSCREEN=1 needs the gtk or sdl display (current: $backend)" ;;
+      esac
+    fi
+    display_args=(-display "$disp" -serial mon:stdio
+      -device "$gpu" -device virtio-keyboard-pci -device virtio-tablet-pci)
+    log "Graphical display: $disp (virtio-gpu${res:+ $res}, virtio-keyboard, virtio-tablet). Serial console stays on stdio."
     if [ "$backend" = none ]; then
       warn "No window display available. Set QEMU_DISPLAY=gtk, sdl or vnc=127.0.0.1:1."
     fi

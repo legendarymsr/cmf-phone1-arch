@@ -217,7 +217,7 @@ want() {
 
 # Redo the config step when fastfetch was added to or removed from BLFS_PACKAGES.
 if [ -f "$STATE" ] && grep -qx 90-config "$STATE"; then
-  if want fastfetch && { ! grep -q fastfetch "$LFS/etc/profile" 2>/dev/null || [ ! -f "$LFS/etc/xdg/fastfetch/logo.txt" ] || ! cmp -s "$SCRIPT_DIR/lfs-musl-logo.txt" "$LFS/etc/xdg/fastfetch/logo.txt"; }; then
+  if want fastfetch && { ! grep -q fastfetch "$LFS/etc/profile" 2>/dev/null || [ ! -f "$LFS/etc/xdg/fastfetch/logo.txt" ] || ! cmp -s "$SCRIPT_DIR/lfs-musl-logo.txt" "$LFS/etc/xdg/fastfetch/logo.txt" || ! grep -q 'logo-position top' "$LFS/etc/profile" 2>/dev/null || ! grep -q '"terminalfont"' "$LFS/etc/xdg/fastfetch/config.jsonc" 2>/dev/null || ! grep -q 'ff-init' "$LFS/etc/xdg/fastfetch/config.jsonc" 2>/dev/null || [ ! -x "$LFS/usr/bin/ff-wm" ] || [ ! -x "$LFS/usr/bin/ff-libc" ] || ! grep -q '"Session"' "$LFS/etc/xdg/fastfetch/config.jsonc" 2>/dev/null; }; then
     sed -i '/^90-config$/d' "$STATE"
   elif ! want fastfetch && grep -q fastfetch "$LFS/etc/profile" 2>/dev/null; then
     sed -i '/^90-config$/d' "$STATE"
@@ -234,10 +234,33 @@ if [ -f "$STATE" ] && grep -qx 02-sources "$STATE"; then
   [ "$WITH_X11" = "1" ] && [ -z "$(tb libevdev)" ] && _missing=1
   [ "$WITH_X11" = "1" ] && [ -z "$(tb mtdev)" ] && _missing=1
   [ "$WITH_X11" = "1" ] && [ -z "$(tb libXinerama)" ] && _missing=1
+  [ "$WITH_X11" = "1" ] && [ -z "$(tb svkbd)" ] && _missing=1
+  [ "$WITH_X11" = "1" ] && [ -z "$(tb xdotool)" ] && _missing=1
+  want dillo && [ -z "$(tb dillo)" ] && _missing=1
   [ "$WITH_BASH" = "1" ] && [ -z "$(tb bash)" ] && _missing=1
   if [ "$_missing" = 1 ]; then
     sed -i '/^02-sources$/d' "$STATE"
   fi
+fi
+
+# Redo dwm when Dillo is added, so it gets the Alt+Shift+b binding.
+if [ -f "$STATE" ] && want dillo && [ "$WITH_X11" = "1" ] && grep -qx 40-x11 "$STATE" && ! grep -aq 'dillo' "$LFS/usr/bin/dwm" 2>/dev/null; then
+  sed -i -e '/^40-x11$/d' -e '/^98-strip$/d' -e '/^99-check$/d' "$STATE"
+fi
+
+# Recreate the compiler wrappers when lfs-cxx is missing (added with Dillo).
+if [ -f "$STATE" ] && [ ! -x "$SRC/.toolbin/lfs-cxx" ]; then
+  sed -i "/^03-toolwrap$/d" "$STATE"
+fi
+
+# Redo the config step when X11 is on but /etc/profile lacks the DISPLAY export.
+if [ -f "$STATE" ] && [ "$WITH_X11" = "1" ] && grep -qx 90-config "$STATE" && ! grep -q '/tmp/.X11-unix/X0' "$LFS/etc/profile" 2>/dev/null; then
+  sed -i '/^90-config$/d' "$STATE"
+fi
+
+# Redo X11 when an earlier X11 build predates svkbd.
+if [ -f "$STATE" ] && [ "$WITH_X11" = "1" ] && grep -qx 40-x11 "$STATE" && { [ ! -x "$LFS/usr/bin/svkbd" ] || [ ! -x "$LFS/usr/bin/xdotool" ]; }; then
+  sed -i -e '/^40-x11$/d' -e '/^98-strip$/d' -e '/^99-check$/d' "$STATE"
 fi
 
 # Redo X11 and the kernel when WITH_X11 changes after an earlier build.
@@ -309,6 +332,14 @@ s_sources() {
   if want iw; then fetch_one "https://www.kernel.org/pub/software/network/iw/iw-6.9.tar.xz"; fi
   if want wpa_supplicant; then need_ssl=1; fetch_one "https://w1.fi/releases/wpa_supplicant-2.11.tar.gz"; fi
   if want fastfetch; then need_zlib=1; fetch_one "https://github.com/fastfetch-cli/fastfetch/archive/2.66.1/fastfetch-2.66.1.tar.gz"; fi
+  if want dillo; then
+    need_zlib=1; need_ssl=1
+    fetch_one "https://curl.se/ca/cacert.pem"
+    fetch_one "https://github.com/fltk/fltk/releases/download/release-1.3.11/fltk-1.3.11-source.tar.gz"
+    fetch_one "https://download.sourceforge.net/libpng/libpng-1.6.50.tar.xz"
+    fetch_one "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.1.2/libjpeg-turbo-3.1.2.tar.gz"
+    fetch_one "https://dillo-browser.org/release/3.3.0/dillo-3.3.0.tar.gz"
+  fi
   if [ "$WITH_X11" = "1" ]; then
     need_zlib=1
     local u
@@ -322,7 +353,7 @@ s_sources() {
   local p
   for p in $BLFS_PACKAGES; do
     case "$p" in
-      curl|wget|git|nano|iw|wpa_supplicant|ca-certificates|fastfetch) ;;
+      curl|wget|git|nano|iw|wpa_supplicant|ca-certificates|fastfetch|dillo) ;;
       openssh|dropbear|dhcpcd|opendoas|libnl|htop|tmux|libevent)
         echo "Note: '$p' is not a separate step in the minimal build (dropbear and busybox udhcpc are always installed)." ;;
       *) echo "Warning: unknown BLFS package in blfs.conf: $p" >&2 ;;
@@ -371,6 +402,10 @@ https://www.x.org/pub/individual/lib/libXmu-1.2.1.tar.xz
 https://www.x.org/pub/individual/lib/libXinerama-1.1.5.tar.xz
 https://www.x.org/pub/individual/app/xauth-1.1.5.tar.xz
 https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+https://www.x.org/pub/individual/lib/libXi-1.8.4.tar.xz
+https://www.x.org/pub/individual/lib/libXtst-1.2.6.tar.xz
+https://dl.suckless.org/tools/svkbd-0.4.2.tar.gz
+https://github.com/jordansissel/xdotool/releases/download/v3.20211022.1/xdotool-3.20211022.1.tar.gz
 "
 
 # Pick the musl compiler for native builds.
@@ -417,6 +452,15 @@ case " \$* " in *" -E "*|*" -c "*|*" -S "*|*" -M "*) exec $cc $sysroot_flag -isy
 exec $cc $sysroot_flag -isystem $LFS/usr/include -B$LFS/usr/lib -L$LFS/usr/lib -static-libgcc -Wl,-rpath-link,$LFS/usr/lib "\$@"
 W
   chmod 755 "$TOOLS/lfs-cc"
+  # C++ sibling with the same sysroot handling (FLTK, Dillo).
+  cxx="${cc%gcc}g++"
+  [ "$cxx" != "$cc" ] || cxx="g++"
+  cat > "$TOOLS/lfs-cxx" <<W
+#!/bin/sh
+case " \$* " in *" -E "*|*" -c "*|*" -S "*|*" -M "*) exec $cxx $sysroot_flag -isystem $LFS/usr/include "\$@";; esac
+exec $cxx $sysroot_flag -isystem $LFS/usr/include -B$LFS/usr/lib -L$LFS/usr/lib -static-libgcc -Wl,-rpath-link,$LFS/usr/lib "\$@"
+W
+  chmod 755 "$TOOLS/lfs-cxx"
   # Alpine gcc specs mention -lssp_nonshared; musl already has the protector.
   ar rc "$LFS/usr/lib/libssp_nonshared.a"
   export CC="$TOOLS/lfs-cc"
@@ -725,6 +769,73 @@ EOF
   rm -f "$BUILDROOT/setbg.c"
 }
 
+# Prints the X screen size as "WIDTH HEIGHT" (used by .xinitrc).
+x11_screensize() {
+  cat > "$BUILDROOT/screensize.c" <<'EOF'
+#include <X11/Xlib.h>
+#include <stdio.h>
+int main(void) {
+	Display *d = XOpenDisplay(NULL);
+	if (!d) return 1;
+	int s = DefaultScreen(d);
+	printf("%d %d\n", DisplayWidth(d, s), DisplayHeight(d, s));
+	XCloseDisplay(d);
+	return 0;
+}
+EOF
+  "$TOOLS/lfs-cc" -O2 -o "$LFS/usr/bin/screensize" "$BUILDROOT/screensize.c" -I"$LFS/usr/include" -L"$LFS/usr/lib" -lX11
+  rm -f "$BUILDROOT/screensize.c"
+}
+
+# Show/hide the docked svkbd by mapping or unmapping its window.
+x11_svkbdtoggle() {
+  cat > "$BUILDROOT/svkbd-toggle.c" <<'EOF'
+#include <X11/Xlib.h>
+#include <X11/Xutil.h>
+#include <string.h>
+
+static Window find_svkbd(Display *d, Window w) {
+	Window root, parent, *kids = NULL, found = 0;
+	unsigned int n = 0, i;
+	XClassHint hint;
+	if (XGetClassHint(d, w, &hint)) {
+		int match = (hint.res_name && !strcmp(hint.res_name, "svkbd")) ||
+		            (hint.res_class && !strcmp(hint.res_class, "svkbd"));
+		if (hint.res_name) XFree(hint.res_name);
+		if (hint.res_class) XFree(hint.res_class);
+		if (match) return w;
+	}
+	if (!XQueryTree(d, w, &root, &parent, &kids, &n)) return 0;
+	for (i = 0; i < n && !found; i++)
+		found = find_svkbd(d, kids[i]);
+	if (kids) XFree(kids);
+	return found;
+}
+
+int main(void) {
+	Display *d = XOpenDisplay(NULL);
+	if (!d) return 1;
+	Window w = find_svkbd(d, DefaultRootWindow(d));
+	if (!w) {
+		XCloseDisplay(d);
+		return 1;
+	}
+	XWindowAttributes a;
+	XGetWindowAttributes(d, w, &a);
+	if (a.map_state == IsViewable) {
+		XUnmapWindow(d, w);
+	} else {
+		XMapRaised(d, w);
+	}
+	XSync(d, False);
+	XCloseDisplay(d);
+	return 0;
+}
+EOF
+  "$TOOLS/lfs-cc" -O2 -o "$LFS/usr/bin/svkbd-toggle" "$BUILDROOT/svkbd-toggle.c" -I"$LFS/usr/include" -L"$LFS/usr/lib" -lX11
+  rm -f "$BUILDROOT/svkbd-toggle.c"
+}
+
 x11_conf() {
   # X server, input and startx configuration (Tokyo Night).
   # startx calls /usr/bin/mcookie (from util-linux, not installed here).
@@ -789,6 +900,26 @@ EOF
 # Started by startx. dwm reads ~/.dwm/autostart if present.
 [ -f "$HOME/.Xresources" ] && xrdb -merge "$HOME/.Xresources" 2>/dev/null
 setbg 2>/dev/null
+
+# Portrait screens (phones): shrink st's font so a terminal gets at least
+# ~60 columns. Ctrl+Shift+PageUp/PageDown still zoom.
+rm -f /tmp/st-portrait-px
+if command -v screensize >/dev/null 2>&1; then
+  set -- $(screensize)
+  sw="$1"; sh="$2"
+  if [ -n "$sw" ] && [ -n "$sh" ] && [ "$sh" -gt "$sw" ]; then
+    # Half-width tile on a 1080-wide portrait screen: ~13 px gives ~70 columns.
+    px=$(( sw / 80 ))
+    [ "$px" -gt 16 ] && px=16
+    [ "$px" -lt 9 ] && px=9
+    # /usr/bin/st is a wrapper that reads this on portrait screens.
+    printf '%s\n' "$px" > /tmp/st-portrait-px
+  fi
+fi
+
+# On-screen keyboard, docked at the bottom. Alt+Shift+k or the [kb] bar button toggles it.
+svkbd -d &
+
 exec dwm
 EOF
   chmod 755 "$LFS/root/.xinitrc"
@@ -913,18 +1044,223 @@ s_x11() {
     make PREFIX=/usr DESTDIR="$LFS" install
     cleanup_build "$pkg"
   done
+  # svkbd (suckless on-screen keyboard) with libXi and libXtst
+  dest_std libXi --disable-static
+  dest_std libXtst --disable-static
+  use_sysroot
+  unpack svkbd
+  cat > layout.touch.h <<'LAYOUTEOF'
+/* Touch layout: Esc, Tab, Ctrl, Alt and all four arrows. */
+#define KEYS 66
+
+static Key keys_en[KEYS] = {
+	{ "Esc", 0, XK_Escape, 1 },
+	{ "1", "!", XK_1, 1 },
+	{ "2", "@", XK_2, 1 },
+	{ "3", "#", XK_3, 1 },
+	{ "4", "$", XK_4, 1 },
+	{ "5", "%", XK_5, 1 },
+	{ "6", "^", XK_6, 1 },
+	{ "7", "&", XK_7, 1 },
+	{ "8", "*", XK_8, 1 },
+	{ "9", "(", XK_9, 1 },
+	{ "0", ")", XK_0, 1 },
+	{ "-", "_", XK_minus, 1 },
+	{ "=", "+", XK_equal, 1 },
+	{ "Bksp", 0, XK_BackSpace, 1.5 },
+
+	{ 0 }, /* New row */
+
+	{ "Tab", 0, XK_Tab, 1.5 },
+	{ 0, 0, XK_q, 1 },
+	{ 0, 0, XK_w, 1 },
+	{ 0, 0, XK_e, 1 },
+	{ 0, 0, XK_r, 1 },
+	{ 0, 0, XK_t, 1 },
+	{ 0, 0, XK_y, 1 },
+	{ 0, 0, XK_u, 1 },
+	{ 0, 0, XK_i, 1 },
+	{ 0, 0, XK_o, 1 },
+	{ 0, 0, XK_p, 1 },
+	{ "/", "?", XK_slash, 1 },
+	{ "\\", "|", XK_backslash, 1 },
+
+	{ 0 }, /* New row */
+
+	{ "Ctrl", 0, XK_Control_L, 1.5 },
+	{ 0, 0, XK_a, 1 },
+	{ 0, 0, XK_s, 1 },
+	{ 0, 0, XK_d, 1 },
+	{ 0, 0, XK_f, 1 },
+	{ 0, 0, XK_g, 1 },
+	{ 0, 0, XK_h, 1 },
+	{ 0, 0, XK_j, 1 },
+	{ 0, 0, XK_k, 1 },
+	{ 0, 0, XK_l, 1 },
+	{ ";", ":", XK_semicolon, 1 },
+	{ "'", "\"", XK_apostrophe, 1 },
+	{ "Enter", 0, XK_Return, 1.5 },
+
+	{ 0 }, /* New row */
+
+	{ "Shift", 0, XK_Shift_L, 1.5 },
+	{ 0, 0, XK_z, 1 },
+	{ 0, 0, XK_x, 1 },
+	{ 0, 0, XK_c, 1 },
+	{ 0, 0, XK_v, 1 },
+	{ 0, 0, XK_b, 1 },
+	{ 0, 0, XK_n, 1 },
+	{ 0, 0, XK_m, 1 },
+	{ ",", "<", XK_comma, 1 },
+	{ ".", ">", XK_period, 1 },
+	{ "[", "{", XK_bracketleft, 1 },
+	{ "]", "}", XK_bracketright, 1 },
+	{ "Shift", 0, XK_Shift_R, 1.5 },
+
+	{ 0 }, /* New row */
+
+	{ "Alt", 0, XK_Alt_L, 1.5 },
+	{ "Super", 0, XK_Super_L, 1.5 },
+	{ "", 0, XK_space, 5 },
+	{ "Left", 0, XK_Left, 1 },
+	{ "Down", 0, XK_Down, 1 },
+	{ "Up", 0, XK_Up, 1 },
+	{ "Right", 0, XK_Right, 1 },
+	{ "Lay", 0, XK_Cancel, 1.5 },
+};
+
+#define OVERLAYS 1
+static Key overlay[OVERLAYS] = {
+	{ 0, 0, XK_Cancel },
+};
+
+#define LAYERS 1
+static char* layer_names[LAYERS] = {
+	"en",
+};
+
+static Key* available_layers[LAYERS] = {
+	keys_en,
+};
+
+Buttonmod buttonmods[] = {
+	{ XK_Shift_L, Button2 },
+	{ XK_Alt_L, Button3 },
+};
+LAYOUTEOF
+  sed -i 's/^LAYOUT = .*/LAYOUT = touch/' config.mk
+  # No WM border: override-redirect, so dwm leaves it docked at the bottom instead of tiling it.
+  sed -i 's/^static const Bool wmborder = True;/static const Bool wmborder = False;/' config.def.h
+  sed -i 's/"DejaVu Sans:bold:size=22"/"JetBrains Mono:size=20"/' config.def.h
+  # Tokyo Night
+  sed -i 's/"#bbbbbb", "#132a33"/"#c0caf5", "#1a1b26"/g; s/"#008ac0", "#132a33"/"#7aa2f7", "#1a1b26"/; s/"#ffffff", "#14313d"/"#c0caf5", "#16161e"/; s/"#008ac0", "#14313d"/"#7aa2f7", "#16161e"/; s/"#ffffff", "#259937"/"#1a1b26", "#7aa2f7"/g; s/"#00c001", "#259937"/"#1a1b26", "#7aa2f7"/; s/"#58a7c6", "#005577"/"#1a1b26", "#bb9af7"/; s/"#008ac0", "#005577"/"#1a1b26", "#bb9af7"/; s/"#ffffff", "#2b3313"/"#c0caf5", "#24283b"/; s/"#008ac0", "#2b3313"/"#bb9af7", "#24283b"/' config.def.h
+  cp config.def.h config.h
+  make CC="$TOOLS/lfs-cc" PREFIX=/usr X11INC="$LFS/usr/include" X11LIB="$LFS/usr/lib"
+  make PREFIX=/usr DESTDIR="$LFS" install
+  ln -sf svkbd-touch "$LFS/usr/bin/svkbd"
+  [ -x "$LFS/usr/bin/svkbd-touch" ]
+  cleanup_build svkbd
+
+  # st wrapper: on portrait screens use the smaller font chosen by .xinitrc,
+  # unless the user passed -f. Zoom keys are unchanged.
+  mv "$LFS/usr/bin/st" "$LFS/usr/bin/st.bin"
+  cat > "$LFS/usr/bin/st" <<'EOF'
+#!/bin/sh
+for a in "$@"; do
+  [ "$a" = "-f" ] && exec /usr/bin/st.bin "$@"
+done
+if [ -r /tmp/st-portrait-px ]; then
+  px=$(cat /tmp/st-portrait-px)
+  case "$px" in
+    ''|*[!0-9]*) ;;
+    *) exec /usr/bin/st.bin -f "JetBrains Mono:pixelsize=$px:antialias=true:autohint=true" "$@" ;;
+  esac
+fi
+exec /usr/bin/st.bin "$@"
+EOF
+  chmod 755 "$LFS/usr/bin/st"
+
+  # xdotool: send keys/clicks to X from an SSH session (needs libXtst, libXi, libXinerama).
+  use_sysroot
+  unpack xdotool
+  # xdotool uses libxkbcommon only for xkb_keysym_to_utf32; provide a small replacement
+  # (Latin-1 and Unicode keysyms) instead of building libxkbcommon.
+  cat > xkb_utf32_stub.c <<'EOF'
+#include <stdint.h>
+uint32_t xkb_keysym_to_utf32(uint32_t keysym) {
+	if (keysym >= 0x01000100 && keysym <= 0x0110ffff)
+		return keysym - 0x01000000;
+	if (keysym <= 0xff)
+		return keysym;
+	return 0;
+}
+EOF
+  "$TOOLS/lfs-cc" -c -O2 xkb_utf32_stub.c -o xkb_utf32_stub.o
+  mkdir -p xkb-stub/xkbcommon
+  printf '#include <stdint.h>\nuint32_t xkb_keysym_to_utf32(uint32_t keysym);\n' > xkb-stub/xkbcommon/xkbcommon.h
+  make CC="$TOOLS/lfs-cc" PREFIX=/usr \
+    XDOTOOL_LIBS="-lX11 -lXtst -lXi -lXinerama xkb_utf32_stub.o" \
+    LIBXDO_LIBS="-lX11 -lXtst -lXi -lXinerama xkb_utf32_stub.o" \
+    INC="-I$LFS/usr/include -I$PWD/xkb-stub"
+  make CC="$TOOLS/lfs-cc" PREFIX=/usr DESTDIR="$LFS" LDCONFIG=true installlib installprog
+  [ -x "$LFS/usr/bin/xdotool" ]
+  cleanup_build xdotool
+
   x11_setbg
+  x11_screensize
+  x11_svkbdtoggle
   x11_conf
 }
 
 x11_dwm_config() {
   cp config.def.h config.h
-  sed -i 's/static const char \*fonts\[\].*/static const char *fonts[] = { "JetBrains Mono:size=10" };/' config.h
-  sed -i 's/^static const char dmenufont\[\] *= .*/static const char dmenufont[]       = "JetBrains Mono:size=10";/' config.h
+  # Touch friendly: bigger fonts (about 16 px).
+  sed -i 's/static const char \*fonts\[\].*/static const char *fonts[] = { "JetBrains Mono:pixelsize=18" };/' config.h
+  sed -i 's/^static const char dmenufont\[\] *= .*/static const char dmenufont[]       = "JetBrains Mono:pixelsize=18";/' config.h
+  # dmenu as a tall touch-friendly list.
+  sed -i 's/"dmenu_run", "-m", dmenumon, "-fn", dmenufont/"dmenu_run", "-l", "10", "-m", dmenumon, "-fn", dmenufont/' config.h
+  grep -q '"-l", "10"' config.h
   # colours: bg #1a1b26, fg #c0caf5, selected blue #7aa2f7 / purple #bb9af7
   sed -i 's/"#222222"/"#1a1b26"/; s/"#444444"/"#414868"/; s/"#bbbbbb"/"#c0caf5"/; s/"#eeeeee"/"#1a1b26"/; s/"#005577"/"#7aa2f7"/' config.h
   sed -i 's/\[SchemeSel\]  = { col_gray4, col_cyan,  col_cyan  }/[SchemeSel]  = { "#1a1b26", "#7aa2f7", "#bb9af7" }/' config.h
+  # Alt+Shift+b opens Dillo (does nothing harmful if Dillo is not installed).
+  sed -i '/XK_Return, spawn,          {.v = termcmd } },/a\	{ MODKEY|ShiftMask,             XK_b,      spawn,          {.v = dillocmd } },' config.h
+  sed -i '/^static const char \*termcmd\[\]/a static const char *dillocmd[] = { "dillo", NULL };' config.h
+  grep -q 'dillocmd' config.h
+  # Alt+Shift+k shows or hides the on-screen keyboard.
+  sed -i '/{.v = dillocmd } },/a	{ MODKEY|ShiftMask,             XK_k,      spawn,          {.v = svkbdcmd } },' config.h
+  sed -i '/^static const char \*dillocmd\[\]/a static const char *svkbdcmd[] = { "svkbd-toggle", NULL };' config.h
+  # Tap the status area or the keyboard button at the right of the bar to toggle svkbd;
+  # tap the window title to open dmenu. Tag clicks stay as they are.
+  sed -i '/{ ClkWinTitle,          0,              Button2,        zoom,/a	{ ClkWinTitle,          0,              Button1,        spawn,          {.v = dmenucmd } },' config.h
+  sed -i '/{ ClkStatusText,        0,              Button2,        spawn,/a	{ ClkStatusText,        0,              Button1,        spawn,          {.v = svkbdcmd } },' config.h
+  grep -q 'svkbdcmd' config.h
   grep -q '#bb9af7' config.h
+
+  # Taller bar for fingers.
+  sed -i 's/bh = drw->fonts->h + 2;/bh = drw->fonts->h + 14;/' dwm.c
+  grep -q 'bh = drw->fonts->h + 14;' dwm.c
+  # Keyboard button at the right end of the bar (drawn as "[kb]").
+  python3 - <<'PY'
+from pathlib import Path
+p = Path("dwm.c")
+t = p.read_text()
+old = """		tw = TEXTW(stext) - lrpad + 2; /* 2px right padding */
+		drw_text(drw, m->ww - tw, 0, tw, bh, 0, stext, 0);"""
+new = """		tw = TEXTW(stext) - lrpad + 2; /* 2px right padding */
+		drw_text(drw, m->ww - tw - TEXTW("[kb]"), 0, tw, bh, 0, stext, 0);
+		drw_setscheme(drw, scheme[SchemeSel]);
+		drw_text(drw, m->ww - TEXTW("[kb]"), 0, TEXTW("[kb]"), bh, lrpad / 2, "[kb]", 0);"""
+assert old in t
+t = t.replace(old, new, 1)
+old = """		else if (ev->x > selmon->ww - (int)TEXTW(stext))
+			click = ClkStatusText;"""
+new = """		else if (ev->x > selmon->ww - (int)TEXTW(stext) - (int)TEXTW("[kb]"))
+			click = ClkStatusText;"""
+assert old in t
+t = t.replace(old, new, 1)
+p.write_text(t)
+PY
 }
 
 x11_st_config() {
@@ -937,7 +1273,7 @@ x11_st_config() {
 
 x11_dmenu_config() {
   cp config.def.h config.h
-  sed -i 's/"monospace:size=10"/"JetBrains Mono:size=10"/' config.h
+  sed -i 's/"monospace:size=10"/"JetBrains Mono:pixelsize=18"/' config.h
   sed -i 's/\[SchemeNorm\] = { "#bbbbbb", "#222222" }/[SchemeNorm] = { "#c0caf5", "#1a1b26" }/' config.h
   sed -i 's/\[SchemeSel\] = { "#eeeeee", "#005577" }/[SchemeSel] = { "#1a1b26", "#7aa2f7" }/' config.h
   grep -q 'JetBrains Mono' config.h
@@ -984,12 +1320,16 @@ EOF
     cat > "$LFS/etc/profile" <<'EOF'
 export LANG=C.UTF-8
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+# SSH into a running X session: use the display started by startx (root's ~/.Xauthority).
+[ -z "$DISPLAY" ] && [ -e /tmp/.X11-unix/X0 ] && export DISPLAY=:0 XAUTHORITY=/root/.Xauthority
 export PS1='\[\e[38;2;187;154;247m\]\u@\h\[\e[0m\]:\[\e[38;2;122;162;247m\]\w\[\e[0m\]\$ '
 EOF
   else
     cat > "$LFS/etc/profile" <<'EOF'
 export LANG=C.UTF-8
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+# SSH into a running X session: use the display started by startx (root's ~/.Xauthority).
+[ -z "$DISPLAY" ] && [ -e /tmp/.X11-unix/X0 ] && export DISPLAY=:0 XAUTHORITY=/root/.Xauthority
 EOF
   fi
   if want fastfetch; then
@@ -1001,7 +1341,13 @@ if [ -z "${MUSL_FASTFETCH_SHOWN:-}" ]; then
     *i*)
       if command -v fastfetch >/dev/null 2>&1; then
         MUSL_FASTFETCH_SHOWN=1
-        fastfetch
+        # Narrow terminals (portrait phones): put the logo above the info so it does not wrap.
+        ff_cols="$(tput cols 2>/dev/null || echo 80)"
+        if [ "$ff_cols" -lt 90 ] 2>/dev/null; then
+          fastfetch --logo-position top
+        else
+          fastfetch
+        fi
       fi
       ;;
   esac
@@ -1014,6 +1360,28 @@ EOF
       exit 1
     fi
     cp "$SCRIPT_DIR/lfs-musl-logo.txt" "$LFS/etc/xdg/fastfetch/logo.txt"
+    # Command modules used by the fastfetch config (built-in initsystem/wm are unhelpful here).
+    cat > "$LFS/usr/bin/ff-init" <<'EOF'
+#!/bin/sh
+echo BusyBox init $(busybox | head -1 | grep -o "v[0-9][0-9.]*")
+EOF
+    cat > "$LFS/usr/bin/ff-wm" <<'EOF'
+#!/bin/sh
+w=""
+pidof dwm >/dev/null && w=$(dwm -v 2>&1)
+if [ -n "$SSH_CONNECTION" ]; then s=SSH
+else
+  case "$TERM" in st*|xterm*) s=X11 ;; *) s=TTY ;; esac
+fi
+if [ "$s" = X11 ]; then echo "${w:-X11} (X11)"
+elif [ -n "$w" ]; then echo "$s ($w running)"
+else echo "$s"; fi
+EOF
+    cat > "$LFS/usr/bin/ff-libc" <<'EOF'
+#!/bin/sh
+echo musl $(/lib/ld-musl-*.so.1 2>&1 | grep Version | grep -o "[0-9][0-9.]*")
+EOF
+    chmod 755 "$LFS/usr/bin/ff-init" "$LFS/usr/bin/ff-wm" "$LFS/usr/bin/ff-libc"
     cat > "$LFS/etc/xdg/fastfetch/config.jsonc" <<'EOF'
 {
   // Tokyo Night: keys blue #7aa2f7, title purple #bb9af7
@@ -1040,9 +1408,14 @@ EOF
     "os",
     "host",
     "kernel",
+    {"type":"command","key":"Init System","text":"ff-init"},
+    {"type":"command","key":"Libc","text":"ff-libc"},
     "uptime",
     "shell",
+    "display",
+    {"type":"command","key":"Session","text":"ff-wm"},
     "terminal",
+    "terminalfont",
     "cpu",
     "memory",
     "disk",
@@ -1186,6 +1559,110 @@ s_check() {
   echo "musl loader, busybox, dropbear and /boot/Image are present"
 }
 
+
+s_dillo() {
+  # Dillo 3.3.0 needs FLTK 1.3 (1.4 support is experimental and discouraged by
+  # upstream), plus libpng and libjpeg for images. OpenSSL gives it HTTPS.
+  use_sysroot
+  export CXX="$TOOLS/lfs-cxx"
+
+  dest_std libpng --disable-static
+  use_sysroot
+  unpack libjpeg-turbo
+  cat > jt-toolchain.cmake <<EOF
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_C_COMPILER $TOOLS/lfs-cc)
+set(CMAKE_SYSROOT $LFS)
+set(CMAKE_FIND_ROOT_PATH $LFS)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+EOF
+  cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$PWD/jt-toolchain.cmake" \
+    -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_INSTALL_LIBDIR=/usr/lib \
+    -DCMAKE_BUILD_TYPE=Release -DWITH_JPEG8=ON -DENABLE_SHARED=ON -DENABLE_STATIC=OFF
+  cmake --build build
+  DESTDIR="$LFS" cmake --install build
+  cd "$SRC"
+  cleanup_build libjpeg-turbo
+
+  # FLTK: X11 + Xft, no OpenGL, no Wayland, no docs/tests/examples.
+  unpack fltk
+  ./configure "${cfg_host[@]}" --prefix=/usr --enable-shared --disable-gl \
+    --enable-xft --disable-localjpeg --disable-localpng --disable-localzlib
+  # Only the library: fluid and the tests would run target binaries on the host when cross building.
+  make -C src
+  make -C src DESTDIR="$LFS" install
+  make -C FL DESTDIR="$LFS" install
+  install -m755 fltk-config "$LFS/usr/bin/fltk-config"
+  cleanup_build fltk
+
+  # fltk-config and libpng-config are target scripts; run the target copies and
+  # keep their answers inside the sysroot.
+  mkdir -p "$TOOLS/dillo-bin"
+  ln -sf "$LFS/usr/bin/fltk-config" "$TOOLS/dillo-bin/fltk-config"
+  ln -sf "$LFS/usr/bin/libpng16-config" "$TOOLS/dillo-bin/libpng16-config"
+  use_sysroot
+  unpack dillo
+  PATH="$TOOLS/dillo-bin:$PATH" \
+  PNG_CONFIG="$LFS/usr/bin/libpng16-config" \
+  ./configure "${cfg_host[@]}" --prefix=/usr --sysconfdir=/etc \
+    --enable-tls --enable-openssl --disable-mbedtls \
+    --with-ca-certs-file=/etc/ssl/certs/ca-certificates.crt \
+    --disable-webp --disable-svg --disable-gif
+  make
+  make DESTDIR="$LFS" install
+  cleanup_build dillo
+
+  # C++ programs need libstdc++ (and libgcc_s) at runtime. Copy them from the
+  # musl toolchain and strip them (the unstripped libstdc++ is ~17 MB).
+  local cxxlib
+  cxxlib="$(dirname "$("$TOOLS/lfs-cxx" -print-file-name=libstdc++.so.6)")"
+  for f in libstdc++.so.6.0.29 libgcc_s.so.1; do
+    [ -f "$cxxlib/$f" ] || { echo "Missing $cxxlib/$f" >&2; exit 1; }
+    cp "$cxxlib/$f" "$LFS/usr/lib/$f"
+    chmod 755 "$LFS/usr/lib/$f"
+    "$(command -v aarch64-linux-musl-strip || echo strip)" --strip-unneeded "$LFS/usr/lib/$f" || true
+  done
+  ln -sf libstdc++.so.6.0.29 "$LFS/usr/lib/libstdc++.so.6"
+  ln -sf libstdc++.so.6.0.29 "$LFS/usr/lib/libstdc++.so"
+
+  # Tokyo Night
+  mkdir -p "$LFS/etc/dillo" "$LFS/root/.dillo"
+  local rc="$LFS/etc/dillo/dillorc"
+  [ -f "$rc" ] || cp "$LFS/usr/share/dillo/dillorc" "$rc" 2>/dev/null || cp "$LFS/etc/dillo/dillorc" "$rc"
+  cat >> "$rc" <<'EOF'
+
+# Tokyo Night (added by musl-blfs)
+bg_color=0x1a1b26
+allow_white_bg=NO
+white_bg_replacement=0x1a1b26
+contrast_visited_color=YES
+ui_fg_color=#c0caf5
+ui_main_bg_color=#1a1b26
+ui_text_bg_color=#16161e
+ui_selection_color=#7aa2f7
+ui_button_highlight_color=#414868
+ui_tab_active_bg_color=#7aa2f7
+ui_tab_active_fg_color=#1a1b26
+ui_tab_bg_color=#24283b
+font_serif="JetBrains Mono"
+font_sans_serif="JetBrains Mono"
+font_monospace="JetBrains Mono"
+EOF
+  # Page text and link colours: Dillo reads a user stylesheet.
+  cat > "$LFS/root/.dillo/style.css" <<'EOF'
+/* Tokyo Night */
+html, body { background-color: #1a1b26 !important; color: #c0caf5 !important; }
+:link, a:link { color: #7aa2f7 !important; }
+:visited, a:visited { color: #bb9af7 !important; }
+EOF
+  unset CXX
+}
+
+
 # ---------------------------------------------------------------- driver
 if [ "$LIST_ONLY" != "1" ]; then
   prep_disk
@@ -1203,13 +1680,13 @@ if [ "$WITH_BASH" = "1" ]; then
   run_step 10-bash s_bash
 fi
 
-if want curl || want wget || want git || want fastfetch || [ "$WITH_X11" = "1" ]; then
+if want curl || want wget || want git || want fastfetch || want dillo || [ "$WITH_X11" = "1" ]; then
   run_step 20-zlib s_zlib
 fi
-if want curl || want wget || want git || want wpa_supplicant || [ "$WITH_X11" = "1" ]; then
+if want curl || want wget || want git || want wpa_supplicant || want dillo || [ "$WITH_X11" = "1" ]; then
   run_step 21-openssl s_openssl
 fi
-if want curl || want git || want ca-certificates; then
+if want curl || want git || want ca-certificates || want dillo; then
   run_step 22-ca-certificates s_ca
 fi
 if want curl || want git; then
@@ -1236,6 +1713,14 @@ if want wpa_supplicant; then
 fi
 if [ "$WITH_X11" = "1" ]; then
   run_step 40-x11 s_x11
+fi
+
+if want dillo; then
+  if [ "$WITH_X11" != "1" ]; then
+    echo "Warning: 'dillo' in BLFS_PACKAGES needs WITH_X11=1; skipping Dillo." >&2
+  else
+    run_step 41-dillo s_dillo
+  fi
 fi
 
 if want fastfetch; then

@@ -133,3 +133,39 @@ Keys (Mod is Alt):
 - `Alt+Shift+Return`: open st
 - `Alt+p`: open dmenu
 - `Alt+Shift+q`: quit dwm (ends the X session)
+- `Alt+Shift+b`: open Dillo (when `dillo` is in `BLFS_PACKAGES`)
+- `Alt+Shift+k`: show or hide the on-screen keyboard
+- `Ctrl+Shift+PageUp` / `Ctrl+Shift+PageDown`: zoom st in and out
+
+### Dillo
+
+Add `dillo` to `BLFS_PACKAGES` together with `WITH_X11=1`. This builds FLTK 1.3.11 and Dillo 3.3.0 with TLS via OpenSSL, plus CA certificates, libpng and libjpeg-turbo. Dillo uses Tokyo Night colours and JetBrains Mono. Without `WITH_X11=1` the Dillo step is skipped with a warning.
+
+### Touch and portrait screens
+
+With `WITH_X11=1` the desktop also builds svkbd (suckless on-screen keyboard) and xdotool.
+
+- `~/.xinitrc` starts `svkbd -d`, docked at the bottom. The layout has Esc, Tab, Ctrl, Alt, Super, Shift and the arrow keys.
+- Tap the `[kb]` button at the right of the dwm bar, or the status text, to show or hide the keyboard. Tap the window title to open dmenu. Tag clicks are unchanged.
+- dwm, dmenu and st use larger fonts, the dwm bar is taller, and dmenu opens as a list (`-l 10`).
+- On a portrait screen, st starts with a smaller font so a half-width tile still has about 60 columns or more (about 13 px at 1080 wide). Landscape keeps the 16 px default.
+- If fastfetch runs at login and the terminal is narrower than 90 columns, the logo is drawn above the info (`--logo-position top`) so it does not wrap.
+- fastfetch shows `Init System` (BusyBox init), `Libc` (musl version) and `Session` (`TTY`, `SSH`, or `dwm-6.5 (X11)` inside st).
+
+Portrait QEMU window, for a phone screen:
+
+```sh
+GUI_RES=1080x2400 QEMU_FULLSCREEN=1 musl-blfs-vm run
+```
+
+`GUI_RES` sets the virtio-gpu resolution (`xres`/`yres`). `QEMU_FULLSCREEN=1` opens the gtk or sdl window full-screen. Both can also be set in `blfs.conf`. Touch on the phone reaches the guest through the virtio tablet, which sends absolute pointer positions, so a tap is a click.
+
+### Controlling the desktop over SSH
+
+`/etc/profile` sets `DISPLAY=:0` and `XAUTHORITY=/root/.Xauthority` when `DISPLAY` is empty and `/tmp/.X11-unix/X0` exists. `startx` writes `/root/.Xauthority` for root. A login over SSH can then drive the desktop, for example:
+
+```sh
+xdotool key alt+shift+Return
+```
+
+Commands run by `ssh host command` are not login shells, so they do not read `/etc/profile`. Use an interactive SSH login, or export `DISPLAY=:0` yourself.
