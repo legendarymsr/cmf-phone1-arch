@@ -215,6 +215,26 @@ want() {
   return 1
 }
 
+# Redo the config step when fastfetch was added to or removed from BLFS_PACKAGES.
+if [ -f "$STATE" ] && grep -qx 90-config "$STATE"; then
+  if want fastfetch && ! grep -q fastfetch "$LFS/etc/profile" 2>/dev/null; then
+    sed -i '/^90-config$/d' "$STATE"
+  elif ! want fastfetch && grep -q fastfetch "$LFS/etc/profile" 2>/dev/null; then
+    sed -i '/^90-config$/d' "$STATE"
+  fi
+fi
+
+# If a package was added to blfs.conf after sources were downloaded, fetch again.
+if [ -f "$STATE" ] && grep -qx 02-sources "$STATE"; then
+  _missing=0
+  want wget && [ -z "$(tb wget)" ] && _missing=1
+  want fastfetch && [ -z "$(tb fastfetch)" ] && _missing=1
+  [ "$WITH_BASH" = "1" ] && [ -z "$(tb bash)" ] && _missing=1
+  if [ "$_missing" = 1 ]; then
+    sed -i '/^02-sources$/d' "$STATE"
+  fi
+fi
+
 # ---------------------------------------------------------------- disk
 prep_disk() {
   if [ "$NATIVE" = "1" ]; then
@@ -274,6 +294,7 @@ s_sources() {
   if want iw || want wpa_supplicant; then need_nl=1; fi
   if want iw; then fetch_one "https://www.kernel.org/pub/software/network/iw/iw-6.9.tar.xz"; fi
   if want wpa_supplicant; then need_ssl=1; fetch_one "https://w1.fi/releases/wpa_supplicant-2.11.tar.gz"; fi
+  if want fastfetch; then need_zlib=1; fetch_one "https://github.com/fastfetch-cli/fastfetch/archive/2.66.1/fastfetch-2.66.1.tar.gz"; fi
   if [ "$WITH_X11" = "1" ]; then
     need_zlib=1
     local u
@@ -287,7 +308,7 @@ s_sources() {
   local p
   for p in $BLFS_PACKAGES; do
     case "$p" in
-      curl|wget|git|nano|iw|wpa_supplicant|ca-certificates) ;;
+      curl|wget|git|nano|iw|wpa_supplicant|ca-certificates|fastfetch) ;;
       openssh|dropbear|dhcpcd|opendoas|libnl|htop|tmux|libevent)
         echo "Note: '$p' is not a separate step in the minimal build (dropbear and busybox udhcpc are always installed)." ;;
       *) echo "Warning: unknown BLFS package in blfs.conf: $p" >&2 ;;
@@ -549,6 +570,49 @@ EOF
   cleanup_build wpa_supplicant
 }
 
+s_fastfetch() {
+  use_sysroot
+  unpack fastfetch
+  # Proper cross toolchain file: target is aarch64 Linux, compiler is the musl
+  # sysroot wrapper, and find_* only looks inside $LFS.
+  cat > ff-toolchain.cmake <<EOF
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR aarch64)
+set(CMAKE_C_COMPILER $TOOLS/lfs-cc)
+set(CMAKE_SYSROOT $LFS)
+set(CMAKE_FIND_ROOT_PATH $LFS)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+EOF
+  # fastfetch 2.66.1, not the SLFS 2.73.1: 2.67 and later require a C23 compiler,
+  # and the musl.cc toolchain is GCC 11.
+  # SLFS options, plus every optional dependency turned off explicitly so a
+  # library on the build host can never leak into the target.
+  cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE="$PWD/ff-toolchain.cmake" \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_FLASHFETCH=OFF \
+    -DENABLE_SYSTEM_YYJSON=OFF \
+    -DPACKAGES_REMOVE_DISABLED=ON \
+    -DPACKAGES_DISABLE_CHOCO=ON \
+    -DPACKAGES_DISABLE_MACPORTS=ON \
+    -DPACKAGES_DISABLE_SCOOP=ON \
+    -DPACKAGES_DISABLE_WINGET=ON \
+    -DENABLE_VULKAN=OFF -DENABLE_WAYLAND=OFF -DENABLE_XCB_RANDR=OFF \
+    -DENABLE_XRANDR=OFF -DENABLE_DRM=OFF -DENABLE_VADRM=OFF -DENABLE_VAX11=OFF \
+    -DENABLE_VDPAU=OFF -DENABLE_GIO=OFF -DENABLE_DCONF=OFF -DENABLE_DBUS=OFF \
+    -DENABLE_SQLITE3=OFF -DENABLE_RPM=OFF -DENABLE_EGL=OFF -DENABLE_GLX=OFF \
+    -DENABLE_OPENCL=OFF -DENABLE_ELF=OFF -DENABLE_LUA=OFF -DENABLE_LIBZFS=OFF \
+    -DENABLE_IMAGEMAGICK7=OFF -DENABLE_IMAGEMAGICK6=OFF -DENABLE_CHAFA=OFF \
+    -DENABLE_PULSE=OFF -DENABLE_DDCUTIL=OFF -DENABLE_EET=OFF
+  cmake --build build
+  DESTDIR="$LFS" cmake --install build
+  cd "$SRC"
+  cleanup_build fastfetch
+}
+
 s_x11() {
   local pkg
   for pkg in util-macros xorgproto xtrans libXau libXdmcp xcb-proto libxcb libX11 libXext libXrender libXfixes; do
@@ -613,6 +677,58 @@ EOF
     cat > "$LFS/etc/profile" <<'EOF'
 export LANG=C.UTF-8
 export PATH=/usr/bin:/usr/sbin:/bin:/sbin
+EOF
+  fi
+  if want fastfetch; then
+    cat >> "$LFS/etc/profile" <<'EOF'
+# fastfetch on interactive logins (serial console and SSH).
+# Guard: login shells read both /etc/profile and ~/.profile (which sources it).
+if [ -z "${MUSL_FASTFETCH_SHOWN:-}" ]; then
+  case $- in
+    *i*)
+      if command -v fastfetch >/dev/null 2>&1; then
+        MUSL_FASTFETCH_SHOWN=1
+        fastfetch
+      fi
+      ;;
+  esac
+fi
+EOF
+    mkdir -p "$LFS/etc/xdg/fastfetch"
+    cat > "$LFS/etc/xdg/fastfetch/config.jsonc" <<'EOF'
+{
+  // Tokyo Night: keys blue #7aa2f7, title purple #bb9af7
+  "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/dev/doc/json_schema.json",
+  "logo": {
+    "color": {
+      "1": "#7aa2f7",
+      "2": "#bb9af7"
+    }
+  },
+  "display": {
+    "color": {
+      "keys": "#7aa2f7",
+      "title": "#bb9af7",
+      "output": "#c0caf5",
+      "separator": "#565f89"
+    }
+  },
+  // A config file replaces the default module list, so list the modules here.
+  "modules": [
+    "title",
+    "separator",
+    "os",
+    "host",
+    "kernel",
+    "uptime",
+    "shell",
+    "terminal",
+    "cpu",
+    "memory",
+    "disk",
+    "localip"
+  ]
+}
 EOF
   fi
   printf '. /etc/profile\n' > "$LFS/root/.profile"
@@ -755,7 +871,7 @@ if [ "$WITH_BASH" = "1" ]; then
   run_step 10-bash s_bash
 fi
 
-if want curl || want wget || want git || [ "$WITH_X11" = "1" ]; then
+if want curl || want wget || want git || want fastfetch || [ "$WITH_X11" = "1" ]; then
   run_step 20-zlib s_zlib
 fi
 if want curl || want wget || want git || want wpa_supplicant; then
@@ -788,6 +904,10 @@ if want wpa_supplicant; then
 fi
 if [ "$WITH_X11" = "1" ]; then
   run_step 40-x11 s_x11
+fi
+
+if want fastfetch; then
+  run_step 31-fastfetch s_fastfetch
 fi
 
 run_step 90-config s_config

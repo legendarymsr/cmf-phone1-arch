@@ -62,10 +62,22 @@ The root filesystem is the whole image (`root=/dev/vda`), with no partition tabl
 Off by default in `blfs.conf`:
 
 - `WITH_BASH=1`
-- `BLFS_PACKAGES` may list `curl`, `wget`, `git`, `nano`, `iw`, `wpa_supplicant`, `ca-certificates`
+- `BLFS_PACKAGES` may list `curl`, `wget`, `git`, `nano`, `iw`, `wpa_supplicant`, `ca-certificates`, `fastfetch`
 - `WITH_X11=1` for X libraries and dwm/st/dmenu
 
 These optional steps are carried over from the VM build and have **not been tested** with the native build. They may fail, especially when cross compiling from x86_64. The default minimal build is the tested one.
+
+### fastfetch
+
+Add `fastfetch` to `BLFS_PACKAGES` in `blfs.conf`, for example:
+
+```sh
+sed -i 's/^BLFS_PACKAGES="\(.*\)"/BLFS_PACKAGES="\1 fastfetch"/' ~/.local/share/musl-blfs-qemu/blfs.conf
+```
+
+It builds fastfetch 2.66.1 with cmake and a cross toolchain file. 2.66.1 is used instead of the SLFS 2.73.1 because 2.67 and later need a C23 compiler, and the musl.cc toolchain is GCC 11. Optional dependencies are disabled. cmake is installed by `deps`.
+
+`/etc/xdg/fastfetch/config.jsonc` sets Tokyo Night colours (keys `#7aa2f7`, title `#bb9af7`) and a short module list. `/etc/profile` runs fastfetch on interactive logins, on the serial console and over SSH.
 
 ## Commands
 

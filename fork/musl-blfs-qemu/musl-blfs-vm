@@ -594,7 +594,7 @@ cmd_deps_native() {
   if command -v pacman >/dev/null 2>&1; then
     # base-devel covers gcc, make, binutils, patch, etc. No UEFI firmware needed:
     # the finished system boots with -kernel.
-    local pkgs=(base-devel bc flex bison cpio perl openssl curl xz bzip2 e2fsprogs fakeroot rsync qemu-system-aarch64 openssh)
+    local pkgs=(base-devel bc flex bison cpio perl openssl curl xz bzip2 e2fsprogs fakeroot rsync qemu-system-aarch64 openssh cmake)
     log "Installing Arch packages: ${pkgs[*]}"
     sudo pacman -S --needed "${pkgs[@]}"
   else
